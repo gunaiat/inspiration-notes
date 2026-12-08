@@ -1,15 +1,62 @@
 # 灵感笔记
 
-灵感笔记是一个规划中的网页应用，旨在将视频或音频内容整理为可编辑的笔记。项目目前处于初始化阶段，功能尚未实现。
+灵感笔记是一个规划中的网页应用，旨在将视频或音频内容整理为可编辑的笔记。目前已建立前后端基础框架，登录、任务处理和笔记生成等业务功能尚未实现。
+
+## 技术栈
+
+- 前端：React、TypeScript、Vite。
+- 后端：Python、FastAPI；计划使用 SQLite 保存业务数据。
+- 后续计划接入阿里云百炼、对象存储和 SMTP。
+
+## 项目结构
+
+```text
+frontend/   React 前端
+backend/    FastAPI 后端及测试
+```
+
+## 本地开发
+
+需要 Python 3.11 或更新版本，以及符合 `frontend/package.json` 要求的 Node.js 和 npm。以下命令在 PowerShell 中执行，前后端分别使用一个终端。
+
+启动后端：
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+后端默认运行在 `http://127.0.0.1:8000`，可访问 `/api/health` 检查服务状态，访问 `/docs` 查看接口文档。
+
+启动前端：
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+打开终端输出的本地地址。开发服务器将 `/api` 请求代理到本地后端。
+
+验证：
+
+```powershell
+# 在 frontend 目录
+npm run build
+
+# 在 backend 目录
+.\.venv\Scripts\python.exe -m pytest
+```
 
 ## 规划
 
 - 通过 B 站链接或文件上传创建笔记，后台处理任务并展示进度。
 - 提供多种笔记模板、自定义提示词和 Markdown 导出。
 - 使用邮箱验证码登录，并提供私有文件管理和账号删除功能。
-- 后端拟采用 FastAPI 和 SQLite，接入阿里云百炼、对象存储和 SMTP；前端技术选型待定。
 
-这些内容是初步方案，可能在开发过程中调整。目前没有可运行的应用或部署步骤。
+这些内容是初步方案，可能在开发过程中调整。
 
 ## 安全约定
 

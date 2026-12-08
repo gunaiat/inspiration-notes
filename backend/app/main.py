@@ -1,0 +1,11 @@
+"""Application entry point."""
+
+from fastapi import FastAPI
+
+app = FastAPI(title="灵感笔记 API", version="0.1.0")
+
+
+@app.get("/api/health", tags=["health"])
+async def health_check() -> dict[str, str]:
+    """Report that the API process is running."""
+    return {"status": "ok"}
