@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
+import NotesPage from './NotesPage'
 
 type Page = 'overview' | 'notes' | 'tasks' | 'templates'
 type IconName = 'spark' | 'grid' | 'note' | 'clock' | 'template' | 'link' | 'upload' | 'arrow' | 'file'
@@ -11,13 +12,7 @@ const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'templates', label: '笔记模板', icon: 'template' },
 ]
 
-const pages: Record<Exclude<Page, 'overview'>, { eyebrow: string; title: string; description: string; empty: string }> = {
-  notes: {
-    eyebrow: 'YOUR LIBRARY',
-    title: '我的笔记',
-    description: '让每一次学习，都有迹可循。',
-    empty: '笔记列表和编辑功能正在规划中。',
-  },
+const pages: Record<'tasks' | 'templates', { eyebrow: string; title: string; description: string; empty: string }> = {
   tasks: {
     eyebrow: 'YOUR ACTIVITY',
     title: '任务记录',
@@ -60,7 +55,7 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
           <div className="intro-label"><Icon name="spark" size={16} /> 从这里开始</div>
           <h2 id="start-title">好内容，值得被<br /><em>好好记录。</em></h2>
           <p>未来你可以通过链接或上传文件，把音视频整理成一篇易读、可编辑的笔记。</p>
-          <span className="coming-soon">创建功能即将开放 <Icon name="arrow" size={16} /></span>
+          <button className="text-button" onClick={() => onNavigate('notes')}>开始记录笔记 <Icon name="arrow" size={16} /></button>
         </div>
         <div className="intro-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-paper"><span className="paper-spark">✳</span><i /><i /><i /><i /></div><div className="art-star">✦</div><div className="art-dot" /></div>
       </section>
@@ -71,25 +66,33 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
         <article className="action-card"><div className="action-icon peach"><Icon name="upload" size={22} /></div><div className="action-body"><div className="card-title"><h3>上传文件</h3><span>规划中</span></div><p>上传音视频或字幕，让想法慢慢成形。</p></div><Icon name="arrow" size={19} /></article>
       </div>
 
-      <section className="recent-section" aria-labelledby="recent-title"><div className="section-heading"><div><p className="eyebrow">YOUR NOTES</p><h2 id="recent-title">最近的笔记</h2></div><button className="text-button" onClick={() => onNavigate('notes')}>查看全部 <Icon name="arrow" size={16} /></button></div><div className="empty-state"><div className="empty-icon"><Icon name="file" size={25} /></div><div><h3>你的灵感，等待被记录</h3><p>笔记功能正在搭建中，敬请期待。</p></div></div></section>
+      <section className="recent-section" aria-labelledby="recent-title"><div className="section-heading"><div><p className="eyebrow">YOUR NOTES</p><h2 id="recent-title">我的笔记</h2></div><button className="text-button" onClick={() => onNavigate('notes')}>查看全部 <Icon name="arrow" size={16} /></button></div><div className="empty-state"><div className="empty-icon"><Icon name="file" size={25} /></div><div><h3>你的灵感，等待被记录</h3><p>前往我的笔记，创建和管理你的记录。</p></div></div></section>
     </>
   )
 }
 
-function Placeholder({ page }: { page: Exclude<Page, 'overview'> }) {
+function Placeholder({ page }: { page: 'tasks' | 'templates' }) {
   const content = pages[page]
-  return <><div className="heading-row"><div><p className="eyebrow">{content.eyebrow} <span>✳</span></p><h1>{content.title}</h1><p className="subtitle">{content.description}</p></div><span className="phase-tag"><span /> 项目搭建中</span></div><section className="placeholder"><div className="empty-icon"><Icon name={page === 'notes' ? 'note' : page === 'tasks' ? 'clock' : 'template'} size={27} /></div><h2>正在为你准备</h2><p>{content.empty}</p><span className="placeholder-tag">功能规划中</span></section></>
+  return <><div className="heading-row"><div><p className="eyebrow">{content.eyebrow} <span>✳</span></p><h1>{content.title}</h1><p className="subtitle">{content.description}</p></div><span className="phase-tag"><span /> 项目搭建中</span></div><section className="placeholder"><div className="empty-icon"><Icon name={page === 'tasks' ? 'clock' : 'template'} size={27} /></div><h2>正在为你准备</h2><p>{content.empty}</p><span className="placeholder-tag">功能规划中</span></section></>
 }
 
 export default function App() {
   const [page, setPage] = useState<Page>('overview')
+  const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
+  const onBlockChange = useCallback((dirty: boolean, busy: boolean) => setNoteBlock({ dirty, busy }), [])
+  const navigate = (next: Page) => {
+    if (next === page) return
+    if (noteBlock.busy) return
+    if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？')) return
+    setPage(next)
+  }
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
-      <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => setPage(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
+      <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 项目初始化</div></div>
     </aside>
-    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><span className="topbar-note">记录 · 思考 · 生长</span></div><div className="content">{page === 'overview' ? <Overview onNavigate={setPage} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
+    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><span className="topbar-note">记录 · 思考 · 生长</span></div><div className="content">{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
   </div>
 }

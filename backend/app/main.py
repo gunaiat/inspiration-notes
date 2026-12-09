@@ -2,7 +2,10 @@
 
 from fastapi import FastAPI
 
+from app.notes import router as notes_router
+
 app = FastAPI(title="灵感笔记 API", version="0.1.0")
+app.include_router(notes_router)
 
 
 @app.get("/api/health", tags=["health"])
