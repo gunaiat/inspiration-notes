@@ -13,7 +13,7 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: boolean, busy: boolean) => void }) {
+export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChange: (dirty: boolean, busy: boolean) => void; accountEmail: string }) {
   const [notes, setNotes] = useState<Note[]>([])
   const [draft, setDraft] = useState<Draft | null>(null)
   const [loading, setLoading] = useState(true)
@@ -21,18 +21,23 @@ export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: bo
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loadVersion, setLoadVersion] = useState(0)
+  const [legacyCount, setLegacyCount] = useState<number | null>(null)
+  const [legacyError, setLegacyError] = useState('')
   const dirty = isDirty(draft)
 
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
     setError('')
-    notesApi.list(controller.signal)
+    notesApi.list(accountEmail, controller.signal)
       .then(setNotes)
       .catch((err: unknown) => { if (!controller.signal.aborted) setError(message(err)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    notesApi.legacyCount(accountEmail, controller.signal)
+      .then((result) => { setLegacyCount(result.count); setLegacyError('') })
+      .catch((err: unknown) => { if (!controller.signal.aborted) { setLegacyCount(null); setLegacyError(message(err)) } })
     return () => controller.abort()
-  }, [loadVersion])
+  }, [accountEmail, loadVersion])
 
   useEffect(() => {
     onBlockChange(dirty, busy)
@@ -63,7 +68,7 @@ export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: bo
     try {
       const input = { title, content: draft.content }
       if (draft.id && !draft.updatedAt) throw new Error('无法确认笔记版本，请复制内容后刷新页面。')
-      const saved = draft.id ? await notesApi.update(draft.id, input, draft.updatedAt!) : await notesApi.create(input)
+      const saved = draft.id ? await notesApi.update(accountEmail, draft.id, input, draft.updatedAt!) : await notesApi.create(accountEmail, input)
       setNotes((current) => [saved, ...current.filter((item) => item.id !== saved.id)])
       setDraft(draftFrom(saved))
       setNotice('笔记已保存。')
@@ -82,7 +87,7 @@ export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: bo
     setNotice('')
     try {
       if (!draft.updatedAt) throw new Error('无法确认笔记版本，请复制内容后刷新页面。')
-      await notesApi.remove(draft.id, draft.updatedAt)
+      await notesApi.remove(accountEmail, draft.id, draft.updatedAt)
       setNotes((current) => current.filter((item) => item.id !== draft.id))
       setDraft(null)
       setNotice('笔记已删除。')
@@ -91,6 +96,21 @@ export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: bo
     } finally {
       setBusy(false)
     }
+  }
+
+  const importLegacy = async () => {
+    if (busy || !legacyCount) return
+    if (!window.confirm(`确定将 ${legacyCount} 篇旧版本笔记导入账号 ${accountEmail} 吗？导入后这些笔记将归属于当前账号。`)) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await notesApi.importLegacy(accountEmail)
+      setNotice(`已导入 ${result.imported} 篇旧笔记。`)
+      setLoadVersion((n) => n + 1)
+    } catch (err) {
+      setError(message(err))
+    } finally { setBusy(false) }
   }
 
   const exportMarkdown = () => {
@@ -110,7 +130,9 @@ export default function NotesPage({ onBlockChange }: { onBlockChange: (dirty: bo
         <div><p className="eyebrow">YOUR LIBRARY <span>✳</span></p><h1>我的笔记</h1><p className="subtitle">记录、整理，随时找回你的想法。</p></div>
         <button className="note-primary" disabled={busy || loading || !!error && !draft} onClick={() => switchDraft(blankDraft())}>＋ 新建笔记</button>
       </div>
-      <p className="note-local-info">当前为本地单用户开发版本，登录和账号隔离尚未实现。</p>
+      <p className="note-local-info">当前账号：{accountEmail}。笔记保存在本机。</p>
+      {legacyCount !== null && legacyCount > 0 && <div className="legacy-banner"><span>发现 {legacyCount} 篇旧版本本地笔记，尚未分配给账号。</span><button className="note-secondary" disabled={busy || loading} onClick={importLegacy}>导入到当前账号</button></div>}
+      {legacyError && <div className="note-message note-error" role="alert">无法检查旧版笔记：{legacyError}<button onClick={() => setLoadVersion((n) => n + 1)}>重试</button></div>}
       {error && <div className="note-message note-error" role="alert">{error}{!draft && <button onClick={() => setLoadVersion((n) => n + 1)}>重试</button>}</div>}
       {notice && <p className="note-message note-success" role="status">{notice}</p>}
       <div className="notes-layout">
