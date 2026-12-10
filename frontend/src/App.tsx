@@ -1,6 +1,10 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import NotesPage from './NotesPage'
+import TasksPage from './TasksPage'
+import LoginPage from './LoginPage'
+import { ApiError, authApi } from './authApi'
+import type { Session } from './authApi'
 
 type Page = 'overview' | 'notes' | 'tasks' | 'templates'
 type IconName = 'spark' | 'grid' | 'note' | 'clock' | 'template' | 'link' | 'upload' | 'arrow' | 'file'
@@ -62,7 +66,7 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
 
       <div className="section-heading"><div><p className="eyebrow">CREATE A NOTE</p><h2>开启一篇新笔记</h2></div><span>选择适合你的方式</span></div>
       <div className="action-grid">
-        <article className="action-card"><div className="action-icon mint"><Icon name="link" size={22} /></div><div className="action-body"><div className="card-title"><h3>粘贴内容链接</h3><span>规划中</span></div><p>从 B 站视频开始，提取值得保存的内容。</p></div><Icon name="arrow" size={19} /></article>
+        <button type="button" className="action-card action-card-button" onClick={() => onNavigate('tasks')}><div className="action-icon mint"><Icon name="link" size={22} /></div><div className="action-body"><div className="card-title"><h3>保存 B 站链接</h3><span>转写待接入</span></div><p>先保存视频链接，稍后整理内容。</p></div><Icon name="arrow" size={19} /></button>
         <article className="action-card"><div className="action-icon peach"><Icon name="upload" size={22} /></div><div className="action-body"><div className="card-title"><h3>上传文件</h3><span>规划中</span></div><p>上传音视频或字幕，让想法慢慢成形。</p></div><Icon name="arrow" size={19} /></article>
       </div>
 
@@ -76,9 +80,11 @@ function Placeholder({ page }: { page: 'tasks' | 'templates' }) {
   return <><div className="heading-row"><div><p className="eyebrow">{content.eyebrow} <span>✳</span></p><h1>{content.title}</h1><p className="subtitle">{content.description}</p></div><span className="phase-tag"><span /> 项目搭建中</span></div><section className="placeholder"><div className="empty-icon"><Icon name={page === 'tasks' ? 'clock' : 'template'} size={27} /></div><h2>正在为你准备</h2><p>{content.empty}</p><span className="placeholder-tag">功能规划中</span></section></>
 }
 
-export default function App() {
+function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
   const [page, setPage] = useState<Page>('overview')
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const onBlockChange = useCallback((dirty: boolean, busy: boolean) => setNoteBlock({ dirty, busy }), [])
   const navigate = (next: Page) => {
     if (next === page) return
@@ -86,13 +92,50 @@ export default function App() {
     if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？')) return
     setPage(next)
   }
+  const logout = async () => {
+    if (loggingOut || noteBlock.busy) return
+    if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，退出后将丢失。确定退出吗？')) return
+    setLoggingOut(true)
+    setLogoutError('')
+    try {
+      await authApi.logout(session.email)
+      onLoggedOut()
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : '退出失败，请重试。')
+    } finally { setLoggingOut(false) }
+  }
   return <div className="app-shell">
-    <aside className="sidebar">
+    <aside className="sidebar" inert={loggingOut}>
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
       <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 项目初始化</div></div>
     </aside>
-    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><span className="topbar-note">记录 · 思考 · 生长</span></div><div className="content">{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
+    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div></div><div className="content" inert={loggingOut}>{logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} /> : page === 'tasks' ? <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
   </div>
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [status, setStatus] = useState<'loading' | 'signed-out' | 'signed-in' | 'error'>('loading')
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    setStatus('loading')
+    authApi.me().then((current) => {
+      if (active) { setSession(current); setStatus('signed-in') }
+    }).catch((err: unknown) => {
+      if (!active) return
+      if (err instanceof ApiError && err.status === 401) { setSession(null); setStatus('signed-out') }
+      else { setError(err instanceof Error ? err.message : '无法检查登录状态。'); setStatus('error') }
+    })
+    return () => { active = false }
+  }, [attempt])
+
+  if (status === 'loading') return <main className="auth-screen"><p role="status">正在检查登录状态…</p></main>
+  if (status === 'error') return <main className="auth-screen"><section className="auth-card"><h1>无法连接服务</h1><p className="auth-error" role="alert">{error}</p><button className="note-primary" onClick={() => setAttempt((n) => n + 1)}>重试</button></section></main>
+  if (status === 'signed-out' || !session) return <LoginPage onLogin={(current) => { setSession(current); setStatus('signed-in') }} />
+  return <Workspace key={session.email} session={session} onLoggedOut={() => { setSession(null); setStatus('signed-out') }} />
 }
