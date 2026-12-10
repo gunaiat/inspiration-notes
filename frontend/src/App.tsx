@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import NotesPage from './NotesPage'
+import TasksPage from './TasksPage'
 import LoginPage from './LoginPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
@@ -65,7 +66,7 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
 
       <div className="section-heading"><div><p className="eyebrow">CREATE A NOTE</p><h2>开启一篇新笔记</h2></div><span>选择适合你的方式</span></div>
       <div className="action-grid">
-        <article className="action-card"><div className="action-icon mint"><Icon name="link" size={22} /></div><div className="action-body"><div className="card-title"><h3>粘贴内容链接</h3><span>规划中</span></div><p>从 B 站视频开始，提取值得保存的内容。</p></div><Icon name="arrow" size={19} /></article>
+        <button type="button" className="action-card action-card-button" onClick={() => onNavigate('tasks')}><div className="action-icon mint"><Icon name="link" size={22} /></div><div className="action-body"><div className="card-title"><h3>保存 B 站链接</h3><span>转写待接入</span></div><p>先保存视频链接，稍后整理内容。</p></div><Icon name="arrow" size={19} /></button>
         <article className="action-card"><div className="action-icon peach"><Icon name="upload" size={22} /></div><div className="action-body"><div className="card-title"><h3>上传文件</h3><span>规划中</span></div><p>上传音视频或字幕，让想法慢慢成形。</p></div><Icon name="arrow" size={19} /></article>
       </div>
 
@@ -110,7 +111,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 项目初始化</div></div>
     </aside>
-    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div></div><div className="content" inert={loggingOut}>{logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
+    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div></div><div className="content" inert={loggingOut}>{logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} /> : page === 'tasks' ? <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
   </div>
 }
 
