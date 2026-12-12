@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+MAX_TRANSCRIPT_CHARS = 240_000
 HEADERS = {"User-Agent": "InspirationNotes/0.1", "Referer": "https://www.bilibili.com/"}
 _API = "https://api.bilibili.com/x/"
 _VIDEO = "https://www.bilibili.com/video/"
@@ -145,8 +146,8 @@ def _transcript(track: dict, duration: int) -> str:
         hours, minutes = divmod(minutes, 60)
         line = f"[{hours:02}:{minutes:02}:{seconds:02}] {text}"
         length += len(line) + bool(lines)
-        if length > 60_000:
-            raise VideoError("视频字幕超过 60,000 字符，请分段导入字幕。")
+        if length > MAX_TRANSCRIPT_CHARS:
+            raise VideoError(f"视频字幕超过 {MAX_TRANSCRIPT_CHARS:,} 字符，请分段导入字幕。")
         line.encode("utf-8")
         lines.append(line)
     return "\n".join(lines)
@@ -208,7 +209,8 @@ def _audio_url(playback: dict, duration: int) -> str:
     return min(candidates, key=lambda pair: pair[0])[1]
 
 
-async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
+async def resolve_part(client: httpx.AsyncBaseTransport, url: str) -> tuple[dict, int, int, str, str]:
+    """Look up a validated video URL without fetching captions or audio."""
     if url.startswith(_SHORT):
         url = await _expand(client, url)
     path, _, query = url.partition("?")
@@ -238,10 +240,15 @@ async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
         title = f"{title} · P{part} {' '.join(page.get('part', '').split())}".rstrip()
     title.encode("utf-8")
     canonical = f"{_VIDEO}{bvid}/" + (f"?p={part}" if query else "")
+    return video, cid, duration, title, canonical
+
+
+async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
+    video, cid, duration, title, canonical = await resolve_part(client, url)
     transcript = await _captions(client, video, cid, duration)
     if transcript:
         return Video(title, canonical, duration, transcript=transcript)
-    playback = await _api(client, "player/playurl", bvid=bvid, cid=cid, qn=16, fnval=16)
+    playback = await _api(client, "player/playurl", bvid=video["bvid"], cid=cid, qn=16, fnval=16)
     return Video(title, canonical, duration, audio_url=_audio_url(playback, duration))
 
 

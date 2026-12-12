@@ -75,11 +75,11 @@ def start_call(owner_id: str) -> None:
         )
 
 
-def record_tokens(owner_id: str, usage: dict[str, int]) -> None:
+def record_tokens(owner_id: str, usage: dict[str, int], *, complete: bool = True) -> None:
     with closing(connect()) as db, db:
         db.execute(
-            """UPDATE ai_usage SET metered_calls = metered_calls + 1,
+            """UPDATE ai_usage SET metered_calls = metered_calls + ?,
                 prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?,
                 total_tokens = total_tokens + ? WHERE owner_id = ?""",
-            (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], owner_id),
+            (int(complete), usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], owner_id),
         )
