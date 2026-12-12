@@ -7,6 +7,7 @@ export interface AiUsage {
 export interface AiStatus extends AiUsage {
   configured: boolean
   model: string
+  call_limit: number | null
   calls: number
   metered_calls: number
 }
@@ -23,8 +24,8 @@ const httpErrors: Record<number, string> = {
   409: '其他页面已切换账号，请刷新页面确认当前账号。',
   413: '提交的内容过长，请缩短原文或分段生成。',
   422: '原文不能为空，请检查原文、模板和补充要求的长度。',
-  429: '请求过于频繁，请稍后重试。',
-  503: 'AI 服务尚未配置，请先配置百炼 API 密钥。',
+  429: '当前账号已达到 AI 调用上限，请联系管理员调整额度。',
+  503: 'AI 服务尚未配置或无法读取配置，请联系管理员。',
 }
 
 async function request(account: string, path: string, signal?: AbortSignal, input?: AiInput) {
@@ -63,6 +64,7 @@ function isUsage(value: unknown): value is AiUsage {
 
 function isStatus(value: unknown): value is AiStatus {
   return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
+    && (value.call_limit === null || isCount(value.call_limit))
     && isCount(value.calls) && isCount(value.metered_calls) && isUsage(value)
 }
 

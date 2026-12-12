@@ -29,6 +29,7 @@ dialog.ai-dialog {
   color: #365d4a;
 }
 .ai-setup p { margin: 7px 0 12px; }
+.ai-setup a { color: inherit; font-weight: 650; margin: 0 3px; }
 .ai-input summary { cursor: pointer; }
 .ai-input[open] summary { margin-bottom: 12px; }
 .ai-input pre {

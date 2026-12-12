@@ -132,6 +132,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     </main>
     {importSource && <TranscriptImport
       accountEmail={session.email}
+      isAdmin={session.is_admin}
       initialFile={importSource.file}
       sourceUrl={importSource.url}
       onCancel={() => setImportSource(null)}

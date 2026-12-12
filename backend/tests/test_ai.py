@@ -1,6 +1,7 @@
 """AI API tests use real sessions, temporary databases and no external requests."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 
@@ -16,7 +17,7 @@ KEY = "private-test-api-key"
 PAYLOAD = {"text": "原始字幕内容", "template": "私人模板", "instructions": "私人指令"}
 USAGE = {"prompt_tokens": 50, "completion_tokens": 17, "total_tokens": 67}
 EMPTY = {
-    "configured": True, "model": "qwen-plus", "calls": 0, "metered_calls": 0,
+    "configured": True, "model": "qwen-plus", "call_limit": None, "calls": 0, "metered_calls": 0,
     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 }
 
@@ -30,6 +31,82 @@ def offline(monkeypatch):
         pytest.fail("Unexpected provider call")
 
     monkeypatch.setattr(bailian, "stream", unexpected_call)
+
+
+@pytest.fixture
+def managed(clients):
+    with closing(connect()) as db, db:
+        db.execute("UPDATE auth_users SET is_admin = 1 WHERE email = 'alice@example.com'")
+    return clients[:2]
+
+
+def test_managed_provider_rotation_and_explicit_removal_override_environment(managed, monkeypatch):
+    admin, member = managed
+    settings_url = "/api/admin/settings"
+    member_header = {"X-Expected-Account": "bob@example.com"}
+    captured = []
+
+    async def stream(**kwargs):
+        captured.append((kwargs["api_key"], kwargs["model"]))
+        yield {"type": "delta", "text": "# 生成结果"}
+        yield {"type": "done", "usage": USAGE}
+
+    monkeypatch.setattr(bailian, "stream", stream)
+    for version, key in enumerate(("first-test-key", "second-test-key", "")):
+        config = admin.get(settings_url, headers=ACCOUNT).json()
+        del config["ai_key_set"], config["smtp_password_set"]
+        model = f"selected-model-{version}"
+        config.update(ai_key=key, ai_model=model)
+        saved = admin.put(settings_url, headers=ACCOUNT, json=config)
+        assert saved.status_code == 200
+        status = member.get(STATUS)
+        assert status.json()["configured"] is bool(key) and status.json()["model"] == model
+        result = member.post(GENERATE, json=PAYLOAD, headers=member_header)
+        if key:
+            assert result.status_code == 200 and captured[-1] == (key, model)
+            assert key not in result.text + status.text + saved.text
+        else:
+            assert result.status_code == 503
+    assert len(captured) == 2
+    first, second = admin.get("/api/admin/overview", headers=ACCOUNT).json()["users"]
+    assert first["calls"] == 0 and second["calls"] == 2 and second["total_tokens"] == 2 * USAGE["total_tokens"]
+
+
+def test_account_quota_includes_previous_usage_and_serializes_the_last_call(managed, monkeypatch):
+    admin, member = managed
+    user = admin.get("/api/admin/overview", headers=ACCOUNT).json()["users"][1]
+    requests = []
+
+    async def stream(**kwargs):
+        requests.append(kwargs["model"])
+        yield {"type": "delta", "text": "# 标题"}
+        yield {"type": "done", "usage": None}
+
+    monkeypatch.setattr(bailian, "stream", stream)
+
+    def change(old, new):
+        policy = {"is_active": True, "ai_call_limit": new, "expected": {"is_active": True, "ai_call_limit": old}}
+        assert admin.patch("/api/admin/users/" + user["id"], headers=ACCOUNT, json=policy).status_code == 204
+        assert member.get(STATUS).json()["call_limit"] == new
+
+    def generate():
+        return member.post(GENERATE, json=PAYLOAD, headers={"X-Expected-Account": user["email"]}).status_code
+
+    change(None, 0)
+    assert generate() == 429
+    assert not requests and member.get(STATUS).json()["calls"] == 0
+    change(0, 1)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(generate) for _ in range(2)]
+        assert sorted(result.result() for result in results) == [200, 429]
+    assert len(requests) == 1
+    assert member.get(STATUS).json() == {**EMPTY, "call_limit": 1, "calls": 1}
+    assert admin.get(STATUS).json() == EMPTY
+    change(1, 2)
+    assert generate() == 200 and generate() == 429
+    change(2, None)
+    assert generate() == 200
+    assert len(requests) == member.get(STATUS).json()["calls"] == 3
 
 
 def test_access_and_missing_configuration(clients, monkeypatch):
@@ -91,7 +168,7 @@ def test_stream_and_account_aggregates_without_content_storage(clients, monkeypa
     assert bob.get(STATUS).json() == {**EMPTY, "model": "custom-model"}
     monkeypatch.delenv("DASHSCOPE_API_KEY")
     assert alice.get(STATUS).json() == {
-        "configured": False, "model": "custom-model", "calls": 3, "metered_calls": 2,
+        "configured": False, "model": "custom-model", "call_limit": None, "calls": 3, "metered_calls": 2,
         "prompt_tokens": 100, "completion_tokens": 34, "total_tokens": 134,
     }
     assert alice.get("/api/notes").json() == []

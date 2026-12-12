@@ -22,7 +22,9 @@
 
 ## 用 AI 整理笔记
 
-未配置模型时仍可使用本地导入、文件库和模板。要启用生成，请在启动后端的 PowerShell 窗口中设置北京地域的百炼 API Key，再启动或重启后端。只在后端配置密钥，不要放入前端、提示词或代码仓库。项目使用百炼的[北京地域 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)。
+未配置模型时仍可使用本地导入、文件库和模板。管理员可在「系统设置」填写北京地域的百炼 API Key 和模型名称。保存后下一次生成就会使用新配置，清除密钥会停用生成。请勿将凭据放入提示词或代码仓库。项目使用百炼的[北京地域 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)。
+
+仅在后台首次保存配置前，也可在启动后端的 PowerShell 窗口中提供初始值。
 
 ```powershell
 $env:DASHSCOPE_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host '百炼 API Key' -AsSecureString)).Password
@@ -37,6 +39,10 @@ $env:INSPIRATION_AI_MODEL = 'qwen-plus'
 5. 可勾选「在草稿末尾附上完整原文」。点击「使用结果创建草稿」，编辑后保存。关联的 B 站来源由浏览器加到草稿开头。
 
 ### 费用与用量
+
+在「管理后台 → 用户管理」中为每个账号设置 AI 累计调用上限。留空表示不限，填 0 表示停用。上限包含之前的调用，调整上限不会清零已用次数。例如，已用 3 次时将上限设为 5 次，还可发起 2 次生成。在「AI 整理」中可查看剩余次数。
+
+后端在开始流式响应前扣减一次额度。超过上限的请求不会扣减额度，也不会发送给百炼。已经开始的请求即使中途取消或失败也计入累计次数。管理员的「测试 AI」独立于笔记生成额度。
 
 后端运行期间，当前实例的登录账号共用同一把服务端密钥。每次生成、重新生成或重试都可能产生费用，停止后已处理的内容仍可能计费。应用不会自动重试。SQLite 按账号累计调用次数和服务返回的 Token 用量，不在用量表中记录原文、提示词或生成内容。未收到用量的请求会单独标示，实际费用请以百炼账单为准。详见[百炼流式输出与计费说明](https://help.aliyun.com/zh/model-studio/stream)。
 

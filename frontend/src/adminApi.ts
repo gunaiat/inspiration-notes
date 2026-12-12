@@ -181,6 +181,9 @@ export const adminApi = {
   async updateUser(account: string, user: AdminUser, active: boolean, limit: number | null) {
     if (user.is_admin && !active) throw new AdminError('不能禁用管理员账号。')
     if (limit !== null && (!count(limit) || limit > maxCallLimit)) throw new AdminError('请输入 0 到 10 亿之间的整数，或留空。')
-    await request(account, 'users/' + encodeURIComponent(user.id), 'PATCH', { is_active: active, ai_call_limit: limit })
+    await request(account, 'users/' + encodeURIComponent(user.id), 'PATCH', {
+      is_active: active, ai_call_limit: limit,
+      expected: { is_active: user.is_active, ai_call_limit: user.ai_call_limit },
+    })
   },
 }

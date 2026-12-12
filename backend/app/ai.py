@@ -1,10 +1,8 @@
 """Stream AI notes without storing prompts or generated content."""
 
-from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing, closing, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 import json
-import os
-import sqlite3
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -15,10 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Send
 
-from app import bailian
+from app import ai_usage, bailian
 from app.auth import require_user
-from app.database import connect
 from app.local_access import require_local_request
+from app.settings import ai_configuration
 
 
 class _PrivateRoute(APIRoute):
@@ -57,6 +55,7 @@ class GenerationInput(BaseModel):
 class AIStatus(BaseModel):
     configured: bool
     model: str
+    call_limit: int | None
     calls: int = 0
     metered_calls: int = 0
     prompt_tokens: int = 0
@@ -64,56 +63,11 @@ class AIStatus(BaseModel):
     total_tokens: int = 0
 
 
-def _configuration() -> tuple[str, str]:
-    key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
-    model = os.environ.get("INSPIRATION_AI_MODEL", "").strip() or "qwen-plus"
-    return key, model
-
-
-@contextmanager
-def _database() -> Iterator[sqlite3.Connection]:
-    with closing(connect()) as db, db:
-        db.execute(
-            """CREATE TABLE IF NOT EXISTS ai_usage (
-                owner_id TEXT PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
-                calls INTEGER NOT NULL DEFAULT 0,
-                metered_calls INTEGER NOT NULL DEFAULT 0,
-                prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                completion_tokens INTEGER NOT NULL DEFAULT 0,
-                total_tokens INTEGER NOT NULL DEFAULT 0
-            )"""
-        )
-        yield db
-
-
-def _start_call(owner_id: str) -> None:
-    with _database() as db:
-        db.execute(
-            "INSERT INTO ai_usage (owner_id, calls) VALUES (?, 1) "
-            "ON CONFLICT(owner_id) DO UPDATE SET calls = calls + 1", (owner_id,)
-        )
-
-
-def _record_usage(owner_id: str, usage: dict[str, int]) -> None:
-    with _database() as db:
-        db.execute(
-            """UPDATE ai_usage SET metered_calls = metered_calls + 1,
-                prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?,
-                total_tokens = total_tokens + ? WHERE owner_id = ?""",
-            (usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], owner_id),
-        )
-
-
 @router.get("/status")
 def get_status(response: Response, owner_id: str = Depends(require_user)) -> AIStatus:
     response.headers["Cache-Control"] = "no-store"
-    key, model = _configuration()
-    with _database() as db:
-        row = db.execute(
-            "SELECT calls, metered_calls, prompt_tokens, completion_tokens, total_tokens "
-            "FROM ai_usage WHERE owner_id = ?", (owner_id,)
-        ).fetchone()
-    return AIStatus(configured=bool(key), model=model, **(dict(row) if row else {}))
+    key, model = ai_configuration()
+    return AIStatus(configured=bool(key), model=model, **ai_usage.for_account(owner_id))
 
 
 def _line(**event) -> str:
@@ -122,8 +76,6 @@ def _line(**event) -> str:
 
 async def _events(owner_id: str, payload: GenerationInput, key: str, model: str) -> AsyncIterator[str]:
     try:
-        # Commit before contacting the provider, without holding a lock during the stream.
-        await run_in_threadpool(_start_call, owner_id)
         source = bailian.stream(api_key=key, model=model, **payload.model_dump())
         has_text = False
         async with aclosing(source):
@@ -135,7 +87,7 @@ async def _events(owner_id: str, payload: GenerationInput, key: str, model: str)
                 elif event["type"] == "done":
                     usage = event["usage"]
                     if usage is not None:
-                        await run_in_threadpool(_record_usage, owner_id, usage)
+                        await run_in_threadpool(ai_usage.record_tokens, owner_id, usage)
                     break
                 else:
                     raise bailian.GenerationError("生成服务返回了无法识别的数据，请重试。")
@@ -169,9 +121,10 @@ def generate(
     owner_id: str = Depends(require_user),
 ) -> StreamingResponse:
     # require_user checks the account value. This paid operation also requires its presence.
-    key, model = _configuration()
+    key, model = ai_configuration()
     if not key:
         raise HTTPException(status_code=503, detail="尚未配置百炼 API Key。")
+    ai_usage.start_call(owner_id)
     return _NoteStream(
         _events(owner_id, payload, key, model),
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

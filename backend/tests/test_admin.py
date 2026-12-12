@@ -38,22 +38,26 @@ def test_disable_reenable_and_revoke_old_sessions(accounts):
     admin, member, _ = accounts
     first, second = admin.get(OVERVIEW, headers=ADMIN).json()["users"]
     path = "/api/admin/users/" + second["id"]
-    disabled = {"is_active": False, "ai_call_limit": 0}
+    enabled = {"is_active": True, "ai_call_limit": None}
+    disabled = {"is_active": False, "ai_call_limit": 0, "expected": enabled}
     assert member.patch(path, json=disabled, headers=MEMBER).status_code == 403
     assert admin.patch("/api/admin/users/" + first["id"], json=disabled, headers=ADMIN).status_code == 409
     for invalid in ({"is_admin": True}, {"ai_call_limit": -1}, {"ai_call_limit": True}, {"is_active": 1}):
         assert admin.patch(path, json={**disabled, **invalid}, headers=ADMIN).status_code == 422
     assert admin.patch(path, json=disabled, headers=ADMIN).status_code == 204
     view = admin.get(OVERVIEW, headers=ADMIN).json()
-    assert view["users"][1] == {**second, **disabled}
+    assert view["users"][1] == {**second, "is_active": False, "ai_call_limit": 0}
     event, = view["events"]
     assert event["actor"] == first["email"] and event["action"] == "user_updated"
     assert event["target"] == second["email"]
     assert member.get("/api/auth/me").status_code == 401
     credentials = {"email": second["email"], "password": "test-password"}
     assert member.post("/api/auth/login", json=credentials).status_code == 401
-    enabled = {"is_active": True, "ai_call_limit": None}
-    assert admin.patch(path, json=enabled, headers=ADMIN).status_code == 204
+    stale = {**enabled, "ai_call_limit": 5, "expected": enabled}
+    assert admin.patch(path, json=stale, headers=ADMIN).status_code == 409
+    assert not admin.get(OVERVIEW, headers=ADMIN).json()["users"][1]["is_active"]
+    restore = {**enabled, "expected": {"is_active": False, "ai_call_limit": 0}}
+    assert admin.patch(path, json=restore, headers=ADMIN).status_code == 204
     assert member.get("/api/auth/me").status_code == 401
     assert member.post("/api/auth/login", json=credentials).status_code == 200
     assert admin.get(OVERVIEW, headers=ADMIN).json()["users"][1] == second

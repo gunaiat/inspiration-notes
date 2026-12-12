@@ -115,8 +115,9 @@ test('user updates preserve null vs zero and block admin deactivation and invali
   await adminApi.updateUser(account, { ...user, is_admin: false }, false, null)
   assert.equal(requests[0].method, 'PATCH')
   assert.equal(requests[0].url, '/api/admin/users/user%2F1')
-  assert.deepEqual(JSON.parse(requests[0].body), { is_active: true, ai_call_limit: 0 })
-  assert.deepEqual(JSON.parse(requests[1].body), { is_active: false, ai_call_limit: null })
+  const expected = { is_active: true, ai_call_limit: null }
+  assert.deepEqual(JSON.parse(requests[0].body), { is_active: true, ai_call_limit: 0, expected })
+  assert.deepEqual(JSON.parse(requests[1].body), { is_active: false, ai_call_limit: null, expected })
 })
 
 test('service tests only post to saved settings endpoints without retries or a body', async (t) => {

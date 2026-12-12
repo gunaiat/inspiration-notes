@@ -32,13 +32,16 @@ function mockFetch(t, ...responses) {
 }
 
 test('status returns account usage and rejects malformed counters', async (t) => {
-  const status = { configured: true, model, calls: 2, metered_calls: 1, ...usage }
-  const requests = mockFetch(t, Response.json(status), Response.json({ ...status, calls: -1 }))
+  const status = { configured: true, model, call_limit: null, calls: 2, metered_calls: 1, ...usage }
+  const requests = mockFetch(t, Response.json(status), Response.json({ ...status, calls: -1 }),
+    Response.json({ ...status, call_limit: 0 }), Response.json({ ...status, call_limit: -1 }))
   const { signal } = new AbortController()
   assert.deepEqual(await aiApi.status(account, signal), status)
   assert.equal(requests[0].url, '/api/ai/status')
   assert.equal(requests[0].method, 'GET')
   assert.equal(requests[0].signal, signal)
+  await assert.rejects(aiApi.status(account), /状态/)
+  assert.equal((await aiApi.status(account)).call_limit, 0)
   await assert.rejects(aiApi.status(account), /状态/)
 })
 
@@ -132,7 +135,7 @@ test('cancellation also interrupts a pending read when the server sends no more 
 })
 
 test('HTTP and network failures never leak provider details or retry a paid request', async (t) => {
-  const cases = [[401, /登录已失效/], [403, /访问环境/], [409, /切换账号/], [422, /原文/], [503, /尚未配置/]]
+  const cases = [[401, /登录已失效/], [403, /访问环境/], [409, /切换账号/], [422, /原文/], [429, /调用上限/], [503, /尚未配置/]]
   const requests = mockFetch(t, ...cases.map(([status]) => new Response('private', { status })), new Error('private'))
   for (const [, pattern] of cases) await assert.rejects(generate(), pattern)
   await assert.rejects(generate(), /无法连接/)
