@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import AiNoteDialog from './AiNoteDialog'
+import { fileTitle, withSource } from './aiDraft'
 import { formatFileSize } from './fileLibrary'
 import { filesApi, type LibraryFile } from './filesApi'
 import type { NoteInput } from './notesApi'
@@ -31,15 +33,18 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
   })
   const [pendingFile, setPendingFile] = useState<File | LibraryFile | undefined>(initialFile)
   const [showLibrary, setShowLibrary] = useState(false)
+  const [showAi, setShowAi] = useState(false)
+  const [instructions, setInstructions] = useState('')
   const [files, setFiles] = useState<LibraryFile[] | null>(null)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (showAi) return
     const element = dialog.current!
     element.showModal()
     return () => element.close()
-  }, [])
+  }, [showAi])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -89,6 +94,7 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
 
   const chooseFile = (file: File | LibraryFile | undefined) => {
     setShowLibrary(false)
+    setInstructions('')
     setSelected(null)
     setError(file ? '' : '每次只能导入一个文件，请重新选择。')
     setPendingFile(file)
@@ -109,15 +115,25 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
   const template = [...builtInTemplates, ...catalog.templates].find((item) => item.id === templateId)
   const original = selected ? formatTranscript(selected.transcript, timestamps) : ''
   const body = template ? applyTemplate(template, original) : original
-  const content = source ? '视频来源：<' + source + '>\n\n' + body : body
+  const content = withSource(body, source)
   const tooLong = content.length > contentLimit
 
   const openDraft = () => {
     if (showLibrary || !selected || tooLong) return
-    const name = selected.name.replace(/\.[^.]+$/, '').trim() || '未命名笔记'
-    const title = name.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')
-    onImport({ title, content })
+    onImport({ title: fileTitle(selected.name), content })
   }
+
+  if (showAi && selected) return <AiNoteDialog
+    accountEmail={accountEmail}
+    filename={selected.name}
+    text={original}
+    template={template}
+    source={source}
+    instructions={instructions}
+    onInstructionsChange={setInstructions}
+    onBack={() => setShowAi(false)}
+    onImport={onImport}
+  />
 
   return (
     <dialog ref={dialog} className="transcript-dialog" aria-labelledby="import-title" onCancel={onCancel}>
@@ -125,7 +141,7 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
         <h2 id="import-title">导入字幕或文稿</h2>
         <button type="button" className="import-close" onClick={onCancel} aria-label="关闭导入窗口">×</button>
       </div>
-      <p className="import-help">本地文件只在浏览器中读取，不会自动上传。打开草稿后，你可以编辑并保存笔记。</p>
+      <p className="import-help">本地文件在浏览器中解析。你可以直接打开草稿，或查看 AI 整理选项后再决定是否发送原文。</p>
       {source && !selected && <p className="import-source">将附上视频来源　{source}</p>}
       <input
         ref={picker} type="file" accept=".srt,.vtt,.txt" hidden
@@ -198,6 +214,9 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
       </>}
       <div className="import-actions">
         <button type="button" className="note-secondary" onClick={onCancel}>取消</button>
+        {!showLibrary && selected && <button type="button" disabled={tooLong} className="note-secondary ai-entry" onClick={() => setShowAi(true)}>
+          <span aria-hidden="true">✳</span> AI 整理
+        </button>}
         <button type="button" className="note-primary" onClick={openDraft} disabled={showLibrary || !selected || tooLong}>打开笔记草稿</button>
       </div>
     </dialog>
