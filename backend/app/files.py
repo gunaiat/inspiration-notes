@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 import re
 import sqlite3
+from typing import Annotated
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from app import timestamps
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
+from app.settings import upload_limit_mb
 
 router = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(require_local_request)])
 
@@ -60,13 +62,14 @@ def _upload_name(x_file_name: str = Header(max_length=MAX_NAME * 12)) -> str:
     return name
 
 
-async def _read_upload(request: Request) -> bytearray:
+async def _read_upload(request: Request, limit_mb: Annotated[int, Depends(upload_limit_mb)] = 4) -> bytearray:
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != MEDIA_TYPE:
         raise HTTPException(status_code=415, detail="Expected application/octet-stream")
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > MAX_BYTES:
-            raise HTTPException(status_code=413, detail="File exceeds 4 MiB")
+        if len(data) + len(chunk) > min(MAX_BYTES, limit_mb * 1024 * 1024):
+            raise HTTPException(status_code=413, detail="File exceeds upload limit",
+                                headers={"X-Upload-Limit-MB": str(limit_mb)})
         data.extend(chunk)
     return data
 
@@ -104,6 +107,7 @@ def _lock_file(db: sqlite3.Connection, file_id: str, owner_id: str, expected: st
 @router.get("")
 def list_files(response: Response, owner_id: str = Depends(require_user)) -> list[FileMetadata]:
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Upload-Limit-MB"] = str(upload_limit_mb())
     with _database() as db:
         rows = db.execute(
             f"SELECT {_FIELDS} FROM files WHERE owner_id = ? ORDER BY updated_at DESC, id DESC", (owner_id,)

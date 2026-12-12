@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "tsc src/transcript.ts src/noteTemplates.ts src/fileLibrary.ts src/filesApi.ts src/aiApi.ts src/aiDraft.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/transcript.test.mjs tests/noteTemplates.test.mjs tests/fileLibrary.test.mjs tests/aiApi.test.mjs tests/aiDraft.test.mjs",
+    "test": "tsc src/transcript.ts src/noteTemplates.ts src/fileLibrary.ts src/filesApi.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -26,17 +26,22 @@ async function request(account: string, path: string, options?: RequestInit): Pr
     if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
     throw new Error('文件已在其他页面修改，请刷新列表后重试。')
   }
-  if (response.status === 413) throw new Error('文件超过 4 MB，请分段上传。')
+  if (response.status === 413) throw new Error(`文件超过 ${uploadLimit(response)} MB，请分段上传。`)
   if (response.status === 422) throw new Error('文件名或文件内容无效，请使用 UTF-8 编码的 SRT、VTT 或 TXT 文件。')
   throw new Error(`文件请求失败（${response.status}），请稍后重试。`)
+}
+
+function uploadLimit(response: Response) {
+  const value = Number(response.headers.get('X-Upload-Limit-MB'))
+  return Number.isInteger(value) && value >= 1 && value <= 4 ? value : 4
 }
 
 const filePath = (file: LibraryFile) => '/' + encodeURIComponent(file.id)
 
 export const filesApi = {
-  async list(account: string, signal?: AbortSignal): Promise<LibraryFile[]> {
+  async list(account: string, signal?: AbortSignal): Promise<{ items: LibraryFile[]; limitMB: number }> {
     const response = await request(account, '', { signal })
-    return response.json()
+    return { items: await response.json(), limitMB: uploadLimit(response) }
   },
   async upload(account: string, file: File, name: string): Promise<LibraryFile> {
     const response = await request(account, '', {

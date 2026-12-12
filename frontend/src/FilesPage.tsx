@@ -25,6 +25,7 @@ function download(file: File) {
 export default function FilesPage({ accountEmail, onBlockChange, onImport }: FilesPageProps) {
   const picker = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<LibraryFile[] | null>(null)
+  const [limitMB, setLimitMB] = useState(4)
   const [query, setQuery] = useState('')
   const [format, setFormat] = useState('')
   const [loading, setLoading] = useState(true)
@@ -42,7 +43,11 @@ export default function FilesPage({ accountEmail, onBlockChange, onImport }: Fil
     setError('')
     setNotice('')
     filesApi.list(accountEmail, controller.signal)
-      .then((items) => { if (!controller.signal.aborted) setFiles(items) })
+      .then(({ items, limitMB }) => {
+        if (controller.signal.aborted) return
+        setFiles(items)
+        setLimitMB(limitMB)
+      })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) {
           setFiles(null)
@@ -64,6 +69,7 @@ export default function FilesPage({ accountEmail, onBlockChange, onImport }: Fil
     setNotice('')
     if (selected.length !== 1) return setError('每次只能上传一个文件。')
     const file = selected[0]
+    if (file.size > limitMB * 1024 * 1024) return setError(`文件超过 ${limitMB} MB，请分段上传。`)
     if (!/\.(srt|vtt|txt)$/i.test(file.name)) return setError('请选择 SRT、VTT 字幕或 TXT 文稿。')
     setAction({ kind: 'upload', file })
   }
@@ -115,7 +121,7 @@ export default function FilesPage({ accountEmail, onBlockChange, onImport }: Fil
       </span>
       <span className="file-drop-copy">
         <strong>{dragging ? '松开以选择文件' : '拖放字幕或文稿到这里'}</strong>
-        <span>SRT、VTT、TXT · UTF-8 编码 · 单个文件不超过 4 MB</span>
+        <span>SRT、VTT、TXT · UTF-8 编码 · 单个文件不超过 {limitMB} MB</span>
       </span>
       <span className="note-primary">选择文件</span>
     </button>

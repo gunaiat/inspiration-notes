@@ -6,7 +6,8 @@ import TemplatesPage from './TemplatesPage'
 import FilesPage from './FilesPage'
 import TranscriptImport from './TranscriptImport'
 import type { NoteInput } from './notesApi'
-import LoginPage from './LoginPage'
+import LoginPage, { AdminAccessDenied } from './LoginPage'
+import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
 
@@ -113,7 +114,11 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     <main className="main">
       <div className="topbar">
         <span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span>
-        <div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div>
+        <div className="account-menu">
+          <span title={session.email}>{session.email}</span>
+          {session.is_admin && <a href="/admin" target="_blank" rel="noopener">管理后台</a>}
+          <button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button>
+        </div>
       </div>
       <div className="content" inert={loggingOut}>
         {logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}
@@ -127,6 +132,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     </main>
     {importSource && <TranscriptImport
       accountEmail={session.email}
+      isAdmin={session.is_admin}
       initialFile={importSource.file}
       sourceUrl={importSource.url}
       onCancel={() => setImportSource(null)}
@@ -156,6 +162,11 @@ export default function App() {
 
   if (status === 'loading') return <main className="auth-screen"><p role="status">正在检查登录状态…</p></main>
   if (status === 'error') return <main className="auth-screen"><section className="auth-card"><h1>无法连接服务</h1><p className="auth-error" role="alert">{error}</p><button className="note-primary" onClick={() => setAttempt((n) => n + 1)}>重试</button></section></main>
-  if (status === 'signed-out' || !session) return <LoginPage onLogin={(current) => { setSession(current); setStatus('signed-in') }} />
-  return <Workspace key={session.email} session={session} onLoggedOut={() => { setSession(null); setStatus('signed-out') }} />
+  const admin = /^\/admin\/?$/.test(window.location.pathname)
+  const onLoggedOut = () => { setSession(null); setStatus('signed-out') }
+  if (status === 'signed-out' || !session) return <LoginPage admin={admin} onLogin={(current) => { setSession(current); setStatus('signed-in') }} />
+  if (admin) return session.is_admin
+    ? <AdminPage accountEmail={session.email} onLoggedOut={onLoggedOut} />
+    : <AdminAccessDenied email={session.email} onLoggedOut={onLoggedOut} />
+  return <Workspace key={session.email} session={session} onLoggedOut={onLoggedOut} />
 }

@@ -29,12 +29,19 @@ test('upload preserves bytes and sends the chosen UTF-8 name in a header', async
   const requests = mockFetch(t, Response.json(file, { status: 201 }), Response.json([file]))
   const source = new File([bytes], 'original.srt')
   assert.deepEqual(await filesApi.upload(account, source, file.name), file)
-  assert.deepEqual(await filesApi.list(account), [file])
+  assert.deepEqual(await filesApi.list(account), { items: [file], limitMB: 4 })
   assert.deepEqual(requests.map(({ method, url }) => [method, url]), [['POST', '/api/files'], ['GET', '/api/files']])
   const { headers, body } = requests[0]
   assert.equal(headers.get('Content-Type'), 'application/octet-stream')
   assert.equal(headers.get('X-File-Name'), encodeURIComponent(file.name))
   assert.deepEqual(new Uint8Array(await new Response(body).arrayBuffer()), bytes)
+})
+
+test('the saved upload limit is reflected on load and when it changes mid-upload', async (t) => {
+  mockFetch(t, Response.json([], { headers: { 'X-Upload-Limit-MB': '3' } }),
+    new Response(null, { status: 413, headers: { 'X-Upload-Limit-MB': '1' } }))
+  assert.deepEqual(await filesApi.list(account), { items: [], limitMB: 3 })
+  await assert.rejects(filesApi.upload(account, new File([bytes], file.name), file.name), /1 MB/)
 })
 
 test('download keeps the BOM and CRLF for export and reuses the subtitle parser for drafts', async (t) => {

@@ -13,6 +13,7 @@ import './transcriptTemplates.css'
 
 interface ImportProps {
   accountEmail: string
+  isAdmin: boolean
   sourceUrl?: string
   initialFile?: File
   onCancel: () => void
@@ -22,7 +23,7 @@ interface ImportProps {
 const previewLimit = 3000
 const contentLimit = 1_000_000
 
-export default function TranscriptImport({ accountEmail, sourceUrl, initialFile, onCancel, onImport }: ImportProps) {
+export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, initialFile, onCancel, onImport }: ImportProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState<{ name: string; transcript: Transcript } | null>(null)
@@ -62,7 +63,7 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
   useEffect(() => {
     if (!showLibrary) return
     const controller = new AbortController()
-    filesApi.list(accountEmail, controller.signal).then((items) => {
+    filesApi.list(accountEmail, controller.signal).then(({ items }) => {
       if (!controller.signal.aborted) setFiles(items)
     }).catch((err: unknown) => {
       if (controller.signal.aborted) return
@@ -125,6 +126,7 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
 
   if (showAi && selected) return <AiNoteDialog
     accountEmail={accountEmail}
+    isAdmin={isAdmin}
     filename={selected.name}
     text={original}
     template={template}
