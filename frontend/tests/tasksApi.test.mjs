@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { isRunning, tasksApi } from '../build/tests/tasksApi.js'
+import { notesApi } from '../build/tests/notesApi.js'
 
 const account = 'alice@example.com'
 const input = {
@@ -61,6 +62,23 @@ test('submit only the video job fields, then fetch, cancel and remove by encoded
   assert.deepEqual(JSON.parse(requests[0].body), input)
   assert.equal(requests[1].signal, signal)
   assert.ok(requests.slice(1).every((request) => !request.body))
+})
+
+test('transcript requests are account-bound and reuse sends a note reference only', async (t) => {
+  const source = { url: input.url, kind: 'captions', transcript: '[00:00:00] 示例字幕' }
+  const requests = mockFetch(t, Response.json(source), Response.json(null), Response.json(task, { status: 202 }),
+    Response.json({ detail: 'Source unavailable' }, { status: 409 }), new Response(null, { status: 404 }))
+  const { signal } = new AbortController()
+  assert.deepEqual(await notesApi.source(account, 'a/b', signal), source)
+  assert.equal(requests[0].url, '/api/notes/a%2Fb/source')
+  assert.equal(requests[0].signal, signal)
+  assert.equal(await notesApi.source(account, 'manual'), null)
+  const reuse = { ...input, source_note_id: 'original' }
+  await tasksApi.generate(account, { ...reuse, transcript: 'spoof' }, 3)
+  assert.deepEqual(JSON.parse(requests[2].body), reuse)
+  await assert.rejects(tasksApi.generate(account, reuse, 3), /原文不可用/)
+  await assert.rejects(tasksApi.generate(account, reuse, 3), /未找到原笔记/)
+  assert.equal(requests.length, 5)
 })
 
 test('video jobs distinguish changed model settings from other conflicts', async (t) => {

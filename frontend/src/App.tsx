@@ -41,18 +41,20 @@ interface View {
   noteId?: string
   history?: boolean
   videoUrl?: string
+  sourceNoteId?: string
   templateId?: string
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, opened, noteId, history, videoUrl, templateId }, setView] = useState<View>(() => ({
+  const [{ page, opened, noteId, history, videoUrl, templateId, sourceNoteId }, setView] = useState<View>(() => ({
     page: new URLSearchParams(window.location.search).get('page') === 'models' ? 'models' : 'overview',
   }))
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
   const setOpened = useCallback((note?: Note | NoteInput) => {
     setView((view) => view.page === 'notes' ? { ...view, opened: note, noteId: undefined } : view)
   }, [])
-  const startVideo = (url: string, type?: string) => setView({ page: 'overview', videoUrl: url, templateId: type })
+  const startVideo = (url: string, type?: string, source?: string) =>
+    setView({ page: 'overview', videoUrl: url, templateId: type, sourceNoteId: source })
   const [importSource, setImportSource] = useState<{ url?: string; file?: File } | null>(null)
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
   const [loggingOut, setLoggingOut] = useState(false)
@@ -99,14 +101,14 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <div className="content" inert={loggingOut}>
         {logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}
         {page === 'overview' && <VideoWorkspace
-          account={session.email} isAdmin={session.is_admin} initialUrl={videoUrl} initialType={templateId}
+          account={session.email} isAdmin={session.is_admin} initialUrl={videoUrl} initialType={templateId} initialSource={sourceNoteId}
           onOpen={openNote} onHistory={() => setView({ page: 'notes', history: true })} onImport={() => setImportSource({})}
-          onTemplates={(url) => setView({ page: 'templates', videoUrl: url })} />}
+          onTemplates={(url, source) => setView({ page: 'templates', videoUrl: url, sourceNoteId: source })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
           opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'files' && <FilesPage accountEmail={session.email} onBlockChange={onBlockChange} onImport={(file) => setImportSource({ file })} />}
-        {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id)} />}
+        {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id, sourceNoteId)} />}
         {!opened && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
       </div>
     </main>

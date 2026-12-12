@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { notesApi, type Note, type NoteInput } from './notesApi'
+import { notesApi, type Note, type NoteInput, type VideoSource } from './notesApi'
 
 const NoteReader = lazy(() => import('./NoteReader'))
+const VideoReader = lazy(() => import('./VideoReader'))
 
 interface Props {
   accountEmail: string
@@ -10,9 +11,10 @@ interface Props {
   onClose: () => void
   onSaved: (note: Note) => void
   onDeleted: (id: string) => void
+  onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted }: Props) {
+export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -20,12 +22,30 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const [draft, setDraft] = useState<NoteInput>({ title: initial.title, content: initial.content })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [source, setSource] = useState<VideoSource | null>()
+  const [sourceError, setSourceError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const noteId = saved?.id
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
 
+  useEffect(() => {
+    if (!noteId) return
+    const controller = new AbortController()
+    setSourceError('')
+    notesApi.source(accountEmail, noteId, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setSource(data) })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setSource(null)
+        setSourceError('无法加载视频信息，仍可阅读笔记。')
+      })
+    return () => controller.abort()
+  }, [accountEmail, noteId, attempt])
+
   useLayoutEffect(() => {
-    const element = scroller.current!
-    element.scrollTop = 0
-    const focus = reading ? back.current : element.querySelector('input')
+    const element = scroller.current
+    if (!reading && element) element.scrollTop = 0
+    const focus = reading ? back.current : element?.querySelector('input')
     focus?.focus({ preventScroll: true })
   }, [reading])
 
@@ -47,7 +67,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) close()
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.fullscreenElement) close()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -109,11 +129,20 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
           : <button className="note-primary" disabled={busy} onClick={save}>保存笔记</button>}
       </div>
     </header>
-    <div className="note-scroll" ref={scroller}>
+    {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
+      <VideoReader id={noteId} title={draft.title} content={draft.content} source={source}
+        onGenerate={() => {
+          if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
+          onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)
+        }} />
+    </Suspense> : <div className="note-scroll" ref={scroller}>
       <div className={reading ? 'note-sheet' : 'note-sheet editing'}>
         {error && <div className="note-message note-error" role="alert">{error}</div>}
+        {sourceError && reading && <p className="note-message note-error" role="alert">{sourceError}
+          <button onClick={() => setAttempt((n) => n + 1)}>重试</button></p>}
         {reading ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
-          <NoteReader title={draft.title || '未命名笔记'} content={draft.content} />
+          {noteId && source === undefined ? <p className="notes-empty" role="status">正在打开笔记…</p>
+            : <NoteReader noteId={noteId} title={draft.title || '未命名笔记'} content={draft.content} />}
         </Suspense> : <section className="note-editor" aria-label="编辑笔记">
           <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
           <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字"
@@ -124,6 +153,6 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
           {saved && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}
         </section>}
       </div>
-    </div>
+    </div>}
   </section>
 }

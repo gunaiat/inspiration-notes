@@ -184,10 +184,19 @@ def test_metadata_errors_are_sanitized(exchange, url, reply, message):
     assert "private" not in str(exc.value)
 
 
-def test_does_not_silently_truncate_text_or_use_preview_audio(exchange):
-    exchange[1].extend([ok(VIEW), player(("zh", SUB)), {"body": [{"from": 0, "content": "字" * 59990}]}])
-    with pytest.raises(bilibili.VideoError, match="60,000"):
+def test_long_caption_limit_includes_timestamps_and_newlines(exchange):
+    first = "字" * (240_000 - len("[00:00:00] \n[01:59:59] 末"))
+    for suffix in ("末", "末尾"):
+        exchange[1].extend([
+            ok({**VIEW, "duration": 7200}), player(("zh", SUB)),
+            {"body": [{"from": 0, "content": first}, {"from": 7199, "content": suffix}]},
+        ])
+    assert asyncio.run(bilibili.resolve(URL)).transcript == f"[00:00:00] {first}\n[01:59:59] 末"
+    with pytest.raises(bilibili.VideoError, match="240,000"):
         asyncio.run(bilibili.resolve(URL))
+
+
+def test_does_not_use_preview_audio(exchange):
     exchange[1].extend([ok(VIEW), player(), ok({"timelength": 5000, "dash": {"audio": [{"baseUrl": AUDIO}]}})])
     with pytest.raises(bilibili.VideoError, match="部分音频"):
         asyncio.run(bilibili.resolve(URL))

@@ -134,12 +134,16 @@ def test_generates_one_private_note_and_charges_one_job(clients, video):
         data = "\n".join(db.iterdump())
     for secret in (
         KEY, PAYLOAD["template"], PAYLOAD["instructions"], "private-tracker",
-        AUDIO.audio_url, CAPTIONS.transcript, TRANSCRIPT,
+        AUDIO.audio_url, TRANSCRIPT if video.transcript else CAPTIONS.transcript,
     ):
         assert secret not in data
     assert alice.post(path + "/cancel", headers=ALICE).json() == task
     assert alice.delete(path, headers=ALICE).status_code == 204
     assert alice.get(note_path).json() == note
+    original = alice.get(note_path + "/source", headers=ALICE).json()
+    assert original["transcript"] == (video.transcript or TRANSCRIPT)
+    assert original["kind"] == ("captions" if video.transcript else "asr")
+    assert original["transcript"] not in task["message"]
 
 
 def test_deleted_note_unlinks_completed_task_and_preserves_source_for_retry(clients):
@@ -345,3 +349,76 @@ def test_video_rejects_stale_destination_and_keeps_accepted_snapshot(clients):
     assert finished(alice, path)["status"] == "completed"
     assert bailian.stream.call_args.kwargs["base_url"] == switched["base_url"]
     assert bailian.stream.call_args.kwargs["api_key"] == switched["api_key"]
+
+
+def test_regenerate_from_saved_asr_even_after_task_removal(clients):
+    alice, bob, _ = clients
+    bilibili.resolve.return_value = AUDIO
+    path = start(alice)
+    first = finished(alice, path)
+    original = first["note_id"]
+    assert alice.delete(path, headers=ALICE).status_code == 204
+    params = {
+        **PAYLOAD, "url": CANONICAL, "source_note_id": original, "allow_asr": False,
+        "note_type": "详细笔记", "template_id": "detailed", "template": "按时间整理。",
+    }
+    assert bob.post(GENERATE, headers=BOB, json=params).status_code == 404
+    wrong_part = {**params, "url": CANONICAL.replace("?p=2", "?p=3")}
+    assert alice.post(GENERATE, headers=ALICE, json=wrong_part).status_code == 409
+    assert alice.get("/api/tasks").json() == []
+    response = alice.post(GENERATE, headers=ALICE, json=params)
+    assert response.status_code == 202
+    second = finished(alice, "/api/tasks/" + response.json()["id"])
+    assert second["status"] == "completed" and second["note_id"] != original
+    assert len(alice.get("/api/notes").json()) == 2
+    assert alice.get(STATUS).json()["calls"] == 2 and bob.get(STATUS).json()["calls"] == 0
+    bilibili.resolve.assert_awaited_once()
+    speech.transcribe.assert_awaited_once()
+    assert bailian.stream.call_count == 2
+    assert bailian.stream.call_args.kwargs["template"] == params["template"]
+    assert bailian.stream.call_args.kwargs["text"] == TRANSCRIPT
+    saved = alice.get("/api/notes/" + second["note_id"] + "/source", headers=ALICE).json()
+    assert saved["transcript"] == TRANSCRIPT and saved["kind"] == "asr"
+    assert saved["template_id"] == "detailed"
+
+
+def test_large_captions_split_and_meter_as_one_task(clients):
+    alice, _, _ = clients
+    text = "\n".join(f"[00:{i // 60:02d}:{i % 60:02d}] " + "课程要点" * 25 for i in range(650))
+    bilibili.resolve.return_value = bilibili.Video("长视频", CANONICAL, 700, transcript=text)
+    set_limit(1)
+    task = finished(alice, start(alice))
+    assert task["status"] == "completed"
+    assert bailian.stream.call_count > 2
+    usage = alice.get(STATUS).json()
+    assert usage["calls"] == usage["metered_calls"] == 1
+    assert usage["total_tokens"] == USAGE["total_tokens"] * bailian.stream.call_count
+    source = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE)
+    assert source.json()["transcript"] == text
+    assert len(alice.get("/api/notes").json()) == 1
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_partial_usage_preserves_returned_tokens_without_marking_job_fully_metered(clients, interrupted):
+    alice, _, _ = clients
+    text = "[00:00:00] " + "甲" * 7000 + "\n[00:01:00] " + "乙" * 7000
+    bilibili.resolve.return_value = bilibili.Video("测试", CANONICAL, 120, transcript=text)
+
+    async def stream(**kwargs):
+        yield {"type": "delta", "text": "# 章节\n章节内容"}
+        if bailian.stream.call_count == 2 and interrupted:
+            return
+        yield {"type": "done", "usage": None if bailian.stream.call_count == 2 else USAGE}
+
+    bailian.stream.side_effect = stream
+    task = finished(alice, start(alice, note_type="精华速读", template_id="custom-brief"))
+    usage = alice.get(STATUS).json()
+    assert usage["calls"] == 1 and usage["metered_calls"] == 0
+    assert usage["total_tokens"] == (1 if interrupted else 2) * USAGE["total_tokens"]
+    notes = alice.get("/api/notes").json()
+    if interrupted:
+        assert task["status"] == "failed" and not notes
+    else:
+        # A personal template with the same name as the brief preset keeps chapter details.
+        assert task["status"] == "completed"
+        assert "## [00:01:00] 章节" in notes[0]["content"]

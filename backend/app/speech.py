@@ -148,8 +148,8 @@ async def transcribe(
                     minutes, seconds = divmod(rest, 60)
                     line = f"[{hours:02}:{minutes:02}:{seconds:02}] {text}"
                     length += len(line) + bool(lines)
-                    if length > 60_000:
-                        raise SpeechError("转写文字超过 60000 字，请选择较短的视频。")
+                    if length > bilibili.MAX_TRANSCRIPT_CHARS:
+                        raise SpeechError(f"转写文字超过 {bilibili.MAX_TRANSCRIPT_CHARS:,} 字符，请选择较短的视频。")
                     lines.append(line)
     except (httpx.TimeoutException, TimeoutError):
         raise SpeechError("处理视频音轨超时，请稍后重试或选择较短的视频。") from None

@@ -152,13 +152,26 @@ def test_reject_long_audio_before_charging(monkeypatch, audio):
     (httpx.Response(200, content=b"a" * 524289), "完整"),
     (result(KEY, "length"), "完整"),
     (result("  "), "有效语音"),
-    (result("a" * 59990), "60000"),
 ])
 def test_asr_errors_do_not_leak_or_retry(monkeypatch, audio, response, message):
     calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
     with pytest.raises(speech.SpeechError, match=message) as exc:
         asyncio.run(transcribe())
     assert len(calls) == 2 and KEY not in str(exc.value)
+
+
+@pytest.mark.parametrize("suffix", ["末", "末尾"])
+def test_long_transcript_limit_counts_all_segments_and_timestamps(monkeypatch, audio, suffix):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    first = "字" * 120_000
+    second = "文" * (120_000 - len("[00:00:00] \n[00:00:02] \n[00:00:04] 末"))
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), result(first), result(second), result(suffix))
+    if suffix == "末":
+        assert asyncio.run(transcribe()) == f"[00:00:00] {first}\n[00:00:02] {second}\n[00:00:04] 末"
+    else:
+        with pytest.raises(speech.SpeechError, match="240,000"):
+            asyncio.run(transcribe())
+    assert len(calls) == 4
 
 
 def test_cancel_terminates_ffmpeg(monkeypatch, audio):

@@ -1,7 +1,7 @@
 """Process public Bilibili videos in the local API worker, without storing source media."""
 
 import asyncio
-from contextlib import aclosing, asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing
 import re
 from typing import Annotated
 from uuid import uuid4
@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app import ai_usage, bailian, bilibili, notes, settings, speech, tasks, timestamps, user_models
+from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, settings, speech, tasks, timestamps, user_models
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
@@ -30,6 +30,7 @@ class VideoInput(BaseModel):
     template: str = Field(min_length=1, max_length=20_000, repr=False)
     instructions: str = Field(default="", max_length=2_000, repr=False)
     allow_asr: bool
+    source_note_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
 
     @field_validator("url")
     @classmethod
@@ -58,7 +59,9 @@ async def lifespan(_: FastAPI):
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task, user_models.ModelConfig]:
+def _enqueue(
+    owner: str, payload: VideoInput, version: int,
+) -> tuple[tasks.Task, user_models.ModelConfig, note_sources.Source | None]:
     # Freeze the destination when the user submits. Keep credentials out of the persisted task.
     config = user_models.configuration(owner, expected_version=version)
     if not config.api_key:
@@ -66,9 +69,16 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
     usage = ai_usage.for_account(owner)
     if usage["call_limit"] is not None and usage["calls"] >= usage["call_limit"]:
         raise HTTPException(429, "已达到 AI 调用上限。")
+    source = None
+    if payload.source_note_id:
+        source = note_sources.get(owner, payload.source_note_id)
+        if not source or not source.transcript or source.url != payload.url:
+            # Never silently switch a reuse request to billable transcription.
+            raise HTTPException(409, "Source unavailable")
     task = tasks.Task(
         id=str(uuid4()), url=payload.url, status="resolving", created_at=timestamps.now(),
-        note_type=payload.note_type, template_id=payload.template_id, message="正在解析视频和查找字幕",
+        note_type=payload.note_type, template_id=payload.template_id,
+        message="正在读取已保存的原文" if source else "正在解析视频和查找字幕",
     )
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -81,7 +91,7 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
             "VALUES (?,?,?,?,?,?,?,?)",
             (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message),
         )
-    return task, config
+    return task, config, source
 
 
 def _update(owner: str, task_id: str, state: str, message: str, video: bilibili.Video | None = None) -> bool:
@@ -97,7 +107,9 @@ def _update(owner: str, task_id: str, state: str, message: str, video: bilibili.
         return result.rowcount == 1
 
 
-def _save(owner: str, task_id: str, video: bilibili.Video, markdown: str) -> None:
+def _save(
+    owner: str, task_id: str, video: bilibili.Video, markdown: str, transcript: str, kind: str, template_id: str,
+) -> None:
     first, _, body = markdown.strip().partition("\n")
     heading = re.fullmatch(r"#[ \t]+(.{1,200})", first.strip())
     title = heading[1].strip() if heading and body.strip() else ""
@@ -113,14 +125,22 @@ def _save(owner: str, task_id: str, video: bilibili.Video, markdown: str) -> Non
         if not db.execute("SELECT 1 FROM auth_users WHERE id=? AND is_active=1", (owner,)).fetchone():
             raise HTTPException(401, "账号已停用。")
         saved = notes.insert_note(db, note, owner)
+        note_sources.save(db, owner, saved.id, video, transcript, kind, template_id)
         db.execute(
             "UPDATE tasks SET status='completed', message='笔记已保存', note_id=? WHERE id=? AND owner_id=?",
             (saved.id, task_id, owner),
         )
 
 
-async def _process(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
-    video = await bilibili.resolve(payload.url)
+async def _process(
+    owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig, source: note_sources.Source | None,
+) -> None:
+    if source:
+        video = bilibili.Video(source.title, source.url, source.duration, transcript=source.transcript)
+        kind = source.kind
+    else:
+        video = await bilibili.resolve(payload.url)
+        kind = "captions" if video.transcript else "asr"
     text = video.transcript
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请开启自动转写后重试。")
@@ -145,37 +165,51 @@ async def _process(owner: str, task_id: str, payload: VideoInput, config: user_m
             raise speech.SpeechError("视频没有公开字幕，自动转写需要管理员配置百炼语音识别。")
         await progress("transcribing", "未找到公开字幕，正在提取音轨")
         text = await speech.transcribe(video.audio_url, api_key=asr_key, on_progress=recognize)
-    if not text.strip() or len(text) > 60_000:
-        raise bilibili.VideoError("视频没有可用的语音内容或文字超过 60,000 字，请选择其他视频或分 P。")
+    if not text.strip() or len(text) > bilibili.MAX_TRANSCRIPT_CHARS:
+        raise bilibili.VideoError("视频没有可用文字或原文超过可处理的上限，请选择其他视频或分 P。")
 
-    await progress("generating", f"正在根据{'字幕' if video.transcript else '转写结果'}生成{payload.note_type}")
+    async def generating(message: str) -> None:
+        await progress("generating", message)
+
+    origin = "已保存的原文" if source else "字幕" if video.transcript else "转写结果"
+    await generating(f"正在根据{origin}生成{payload.note_type}")
     if not charged:
         await run_in_threadpool(ai_usage.start_call, owner)
-    stream = bailian.stream(
-        api_key=config.api_key, model=config.model, base_url=config.base_url,
-        text=text, template=payload.template, instructions=payload.instructions,
-    )
-    chunks = []
-    async with aclosing(stream):
-        async for event in stream:
-            if event["type"] == "delta":
-                chunks.append(event["text"])
-            elif event["type"] == "done":
-                if event["usage"] is not None:
-                    await run_in_threadpool(ai_usage.record_tokens, owner, event["usage"])
-                break
-        else:
-            raise bailian.GenerationError("生成中断，未保存不完整的笔记，请重试。")
-    markdown = "".join(chunks)
-    if not markdown.strip():
-        raise bailian.GenerationError("模型未返回笔记内容，请重试。")
-    await run_in_threadpool(_save, owner, task_id, video, markdown)
+
+    # All parts and the final synthesis consume one application quota slot.
+    # Account for completed provider calls even if a later stage is cancelled or fails.
+    totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    metered = False
+    complete_usage = True
+    finished = False
+
+    async def collect(usage: dict | None) -> None:
+        nonlocal metered, complete_usage
+        if usage is None:
+            complete_usage = False
+            return
+        metered = True
+        for key in totals:
+            totals[key] += usage[key]
+
+    try:
+        markdown = await long_notes.generate(
+            text, config=config, template=payload.template, instructions=payload.instructions,
+            note_type=payload.note_type, brief=payload.template_id == "brief", progress=generating, record_usage=collect,
+        )
+        finished = True
+    finally:
+        if metered:
+            await run_in_threadpool(ai_usage.record_tokens, owner, totals, complete=finished and complete_usage)
+    await run_in_threadpool(_save, owner, task_id, video, markdown, text, kind, payload.template_id)
 
 
-async def _run(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
+async def _run(
+    owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig, source: note_sources.Source | None,
+) -> None:
     try:
         async with asyncio.timeout(3600):
-            await _process(owner, task_id, payload, config)
+            await _process(owner, task_id, payload, config, source)
         return
     except asyncio.CancelledError:
         await run_in_threadpool(_update, owner, task_id, "cancelled", "任务已停止")
@@ -200,8 +234,8 @@ async def generate(
     owner: str = Depends(require_user),
     x_expected_model_version: Annotated[int, Header(ge=0)] = 0,
 ) -> tasks.Task:
-    task, config = await run_in_threadpool(_enqueue, owner, payload, x_expected_model_version)
-    job = asyncio.create_task(_run(owner, task.id, payload, config))
+    task, config, source = await run_in_threadpool(_enqueue, owner, payload, x_expected_model_version)
+    job = asyncio.create_task(_run(owner, task.id, payload, config, source))
     _jobs[task.id] = job
     job.add_done_callback(lambda _: _jobs.pop(task.id, None))
     return task
