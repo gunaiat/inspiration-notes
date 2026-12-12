@@ -589,7 +589,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .task-status { color: #698575; background: #edf4ed; border-radius: 20px; font-size: 11px; padding: 5px 9px; }
 .task-actions, .import-actions { display: flex; flex-wrap: wrap; gap: 10px; flex-shrink: 0; }
 
-.transcript-dialog, .template-dialog {
+.transcript-dialog, .template-dialog, .file-dialog {
   width: min(540px, 92vw);
   max-height: 90dvh;
   padding: clamp(18px, 4vw, 30px);
@@ -598,7 +598,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   color: #263a35;
   box-shadow: 0 24px 80px #203e332e;
 }
-.transcript-dialog::backdrop, .template-dialog::backdrop { background: #1a30294d; }
+.transcript-dialog::backdrop, .template-dialog::backdrop, .file-dialog::backdrop { background: #1a30294d; }
 body:has(dialog[open]) { overflow: hidden; }
 .import-heading, .import-options {
   display: flex;
