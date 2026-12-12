@@ -1,13 +1,13 @@
 """Account-scoped notes with an explicit import for local legacy data."""
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
 import sqlite3
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator
 
+from app import timestamps
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
@@ -65,20 +65,6 @@ def _connect() -> sqlite3.Connection:
     return connection
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
-def _next_timestamp(previous: str) -> str:
-    current = _now()
-    if current > previous:
-        return current
-    # Preserve a unique, increasing version even if the system clock moves back
-    # or two writes occur within the same clock tick.
-    next_time = datetime.fromisoformat(previous.replace("Z", "+00:00")) + timedelta(microseconds=1)
-    return next_time.isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
 def _get_note(connection: sqlite3.Connection, note_id: str, owner_id: str) -> Note:
     row = connection.execute(
         "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ? AND owner_id = ?",
@@ -102,7 +88,7 @@ def list_notes(owner_id: str = Depends(require_user)) -> list[Note]:
 @router.post("", response_model=Note, status_code=status.HTTP_201_CREATED)
 def create_note(payload: NoteInput, owner_id: str = Depends(require_user)) -> Note:
     note_id = str(uuid4())
-    timestamp = _now()
+    timestamp = timestamps.now()
     with closing(_connect()) as connection, connection:
         connection.execute(
             "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
@@ -136,7 +122,7 @@ def update_note(note_id: str, payload: NoteUpdate, owner_id: str = Depends(requi
         existing = _get_note(connection, note_id, owner_id)
         cursor = connection.execute(
             "UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND updated_at = ?",
-            (payload.title, payload.content, _next_timestamp(existing.updated_at), note_id, owner_id, payload.expected_updated_at),
+            (payload.title, payload.content, timestamps.next_timestamp(existing.updated_at), note_id, owner_id, payload.expected_updated_at),
         )
         if cursor.rowcount == 0:
             _get_note(connection, note_id, owner_id)  # Distinguish deletion from a conflicting edit.

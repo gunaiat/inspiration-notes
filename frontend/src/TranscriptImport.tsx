@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { NoteInput } from './notesApi'
+import { applyTemplate, builtInTemplates, templateOptions, type NoteTemplate } from './noteTemplates'
+import { templatesApi } from './templatesApi'
 import { formatTranscript, readTranscriptFile, videoSource } from './transcript'
 import type { Transcript } from './transcript'
+import './transcriptTemplates.css'
 
 interface ImportProps {
+  accountEmail: string
   sourceUrl?: string
   onCancel: () => void
   onImport: (draft: NoteInput) => void
@@ -12,11 +16,15 @@ interface ImportProps {
 const previewLimit = 3000
 const contentLimit = 1_000_000
 
-export default function TranscriptImport({ sourceUrl, onCancel, onImport }: ImportProps) {
+export default function TranscriptImport({ accountEmail, sourceUrl, onCancel, onImport }: ImportProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState<{ name: string; transcript: Transcript } | null>(null)
   const [timestamps, setTimestamps] = useState(true)
+  const [templateId, setTemplateId] = useState('')
+  const [catalog, setCatalog] = useState<{ templates: NoteTemplate[]; message?: string }>({
+    templates: [], message: '正在加载我的模板…',
+  })
   const [reading, setReading] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
@@ -26,6 +34,19 @@ export default function TranscriptImport({ sourceUrl, onCancel, onImport }: Impo
     element.showModal()
     return () => element.close()
   }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    templatesApi.list(accountEmail, controller.signal).then((templates) => {
+      if (!controller.signal.aborted) setCatalog({ templates })
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) {
+        const reason = err instanceof Error ? err.message : '请稍后重试。'
+        setCatalog({ templates: [], message: '个人模板加载失败。' + reason })
+      }
+    })
+    return () => controller.abort()
+  }, [accountEmail])
 
   const chooseFile = async (files: FileList | null) => {
     if (reading || !files?.length) return
@@ -49,7 +70,9 @@ export default function TranscriptImport({ sourceUrl, onCancel, onImport }: Impo
   }
 
   const source = sourceUrl && videoSource(sourceUrl)
-  const body = selected ? formatTranscript(selected.transcript, timestamps) : ''
+  const template = [...builtInTemplates, ...catalog.templates].find((item) => item.id === templateId)
+  const original = selected ? formatTranscript(selected.transcript, timestamps) : ''
+  const body = template ? applyTemplate(template, original) : original
   const content = source ? '视频来源：<' + source + '>\n\n' + body : body
   const tooLong = content.length > contentLimit
 
@@ -95,7 +118,20 @@ export default function TranscriptImport({ sourceUrl, onCancel, onImport }: Impo
         <span>{selected ? '更换文件' : 'SRT、VTT、TXT · UTF-8 编码 · 最大 4 MB'}</span>
       </button>
       {error && <p className="note-message note-error" role="alert">{error}</p>}
+      {catalog.message && <p className="import-help" role="status">{catalog.message}</p>}
       {selected && <>
+        <label className="import-template">
+          笔记模板
+          <select value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
+            <option value="">不使用模板</option>
+            <optgroup label="内置模板">
+              {builtInTemplates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </optgroup>
+            {catalog.templates.length > 0 && <optgroup label="我的模板">
+              {templateOptions(catalog.templates).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </optgroup>}
+          </select>
+        </label>
         <div className="import-options">
           <h3>正文预览 <span>{content.length.toLocaleString('zh-CN')} 字符</span></h3>
           {selected.transcript.format !== 'txt' && (

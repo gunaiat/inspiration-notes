@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import NotesPage from './NotesPage'
 import TasksPage from './TasksPage'
+import TemplatesPage from './TemplatesPage'
 import TranscriptImport from './TranscriptImport'
 import type { NoteInput } from './notesApi'
 import LoginPage from './LoginPage'
@@ -17,21 +18,6 @@ const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'tasks', label: '任务记录', icon: 'clock' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
 ]
-
-const pages: Record<'tasks' | 'templates', { eyebrow: string; title: string; description: string; empty: string }> = {
-  tasks: {
-    eyebrow: 'YOUR ACTIVITY',
-    title: '任务记录',
-    description: '在这里关注内容的整理进度。',
-    empty: '任务列表和进度跟踪功能正在规划中。',
-  },
-  templates: {
-    eyebrow: 'YOUR TOOLKIT',
-    title: '笔记模板',
-    description: '找到适合内容的整理方式。',
-    empty: '笔记模板和自定义提示词功能正在规划中。',
-  },
-}
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -85,11 +71,6 @@ function Overview({ onNavigate, onImport }: { onNavigate: (page: Page) => void; 
   )
 }
 
-function Placeholder({ page }: { page: 'tasks' | 'templates' }) {
-  const content = pages[page]
-  return <><div className="heading-row"><div><p className="eyebrow">{content.eyebrow} <span>✳</span></p><h1>{content.title}</h1><p className="subtitle">{content.description}</p></div><span className="phase-tag"><span /> 项目搭建中</span></div><section className="placeholder"><div className="empty-icon"><Icon name={page === 'tasks' ? 'clock' : 'template'} size={27} /></div><h2>正在为你准备</h2><p>{content.empty}</p><span className="placeholder-tag">功能规划中</span></section></>
-}
-
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
   const [{ page, initialDraft }, setView] = useState<{ page: Page; initialDraft?: NoteInput }>({ page: 'overview' })
   const [importSource, setImportSource] = useState<{ url?: string } | null>(null)
@@ -97,6 +78,10 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const onBlockChange = useCallback((dirty: boolean, busy: boolean) => setNoteBlock({ dirty, busy }), [])
+  const openDraft = (draft: NoteInput) => {
+    setImportSource(null)
+    setView({ page: 'notes', initialDraft: draft })
+  }
   const navigate = (next: Page) => {
     if (next === page) return
     if (noteBlock.busy) return
@@ -132,17 +117,15 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
         {page === 'overview' && <Overview onNavigate={navigate} onImport={() => setImportSource({})} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} initialDraft={initialDraft} />}
         {page === 'tasks' && <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} onImport={(url) => setImportSource({ url })} />}
-        {page === 'templates' && <Placeholder page={page} />}
+        {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} />}
         <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>
       </div>
     </main>
     {importSource && <TranscriptImport
+      accountEmail={session.email}
       sourceUrl={importSource.url}
       onCancel={() => setImportSource(null)}
-      onImport={(draft) => {
-        setImportSource(null)
-        setView({ page: 'notes', initialDraft: draft })
-      }}
+      onImport={openDraft}
     />}
   </div>
 }

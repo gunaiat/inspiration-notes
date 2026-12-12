@@ -1,0 +1,24 @@
+.import-template {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.import-template select {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #dce8de;
+  border-radius: 9px;
+  color: #304a3c;
+  background: #fbfcfa;
+  font: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.import-template select:focus-visible { outline: 2px solid #8db9a0; outline-offset: 1px; }

@@ -8,7 +8,7 @@ import pytest
 
 from app.main import app
 from app.auth import require_user
-import app.notes as notes_module
+from app import timestamps
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_stale_edit_and_delete_never_overwrite_newer_content(client, monkeypatch
     note = client.post("/api/notes", json={"title": "笔记", "content": "初始"}).json()
     note_id = note["id"]
     original_version = note["updated_at"]
-    monkeypatch.setattr(notes_module, "_now", lambda: original_version)
+    monkeypatch.setattr(timestamps, "now", lambda: original_version)
     payload = {"title": "笔记", "content": "第一个编辑", "expected_updated_at": original_version}
     first = client.put(f"/api/notes/{note_id}", json=payload)
     assert first.status_code == 200
