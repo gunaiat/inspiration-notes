@@ -1,0 +1,152 @@
+export interface AiUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+}
+
+export interface AiStatus extends AiUsage {
+  configured: boolean
+  model: string
+  calls: number
+  metered_calls: number
+}
+
+export interface AiInput {
+  text: string
+  template: string
+  instructions: string
+}
+
+const httpErrors: Record<number, string> = {
+  401: '登录已失效，请重新登录。',
+  403: '当前访问环境不允许使用 AI 服务，请从本机访问。',
+  409: '其他页面已切换账号，请刷新页面确认当前账号。',
+  413: '提交的内容过长，请缩短原文或分段生成。',
+  422: '原文不能为空，请检查原文、模板和补充要求的长度。',
+  429: '请求过于频繁，请稍后重试。',
+  503: 'AI 服务尚未配置，请先配置百炼 API 密钥。',
+}
+
+async function request(account: string, path: string, signal?: AbortSignal, input?: AiInput) {
+  signal?.throwIfAborted()
+  const headers = new Headers({ 'X-Expected-Account': account })
+  if (input) headers.set('Content-Type', 'application/json')
+  let response: Response
+  try {
+    response = await fetch('/api/ai/' + path, {
+      method: input ? 'POST' : 'GET', headers, signal, credentials: 'same-origin', cache: 'no-store',
+      body: input ? JSON.stringify({ text: input.text, template: input.template, instructions: input.instructions }) : undefined,
+    })
+  } catch {
+    signal?.throwIfAborted()
+    throw new Error('无法连接 AI 服务，请检查网络。')
+  }
+  signal?.throwIfAborted()
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error(httpErrors[response.status] ?? 'AI 服务请求失败（' + response.status + '），请稍后重试。')
+  }
+  return response
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isCount(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isUsage(value: unknown): value is AiUsage {
+  return isRecord(value) && isCount(value.prompt_tokens) && isCount(value.completion_tokens) && isCount(value.total_tokens)
+}
+
+function isStatus(value: unknown): value is AiStatus {
+  return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
+    && isCount(value.calls) && isCount(value.metered_calls) && isUsage(value)
+}
+
+// Bound incomplete lines separately from generated text. JSON escapes can
+// take up to 12 characters per code point, and a stream may omit newlines.
+const maxLine = 512 * 1024
+const maxOutput = 32_000
+const maxStreamBytes = 4 * 1024 * 1024
+
+async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', cancel, { once: true })
+  let pending = ''
+  let bytes = 0
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const { value, done } = await reader.read()
+      signal.throwIfAborted()
+      bytes += value?.length ?? 0
+      if (bytes > maxStreamBytes) throw new Error()
+      const lines = decoder.decode(value, { stream: !done }).split('\n')
+      lines[0] = pending + lines[0]
+      pending = done ? '' : lines.pop()!
+      if (pending.length > maxLine) throw new Error()
+      for (const line of lines) {
+        if (line.length > maxLine) throw new Error()
+        if (!line.trim()) continue
+        const event: unknown = JSON.parse(line)
+        if (!isRecord(event)) throw new Error()
+        yield event
+      }
+      if (done) return
+    }
+  } catch {
+    signal.throwIfAborted()
+    throw new Error('AI 生成响应无效或连接中断，未收到完整结果。')
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    cancel()
+    reader.releaseLock()
+  }
+}
+
+export const aiApi = {
+  async status(account: string, signal?: AbortSignal): Promise<AiStatus> {
+    const response = await request(account, 'status', signal)
+    const data: unknown = await response.json().catch(() => null)
+    signal?.throwIfAborted()
+    if (!isStatus(data)) throw new Error('无法读取 AI 服务状态，请刷新后重试。')
+    return data
+  },
+
+  async generate(account: string, input: AiInput, onDelta: (text: string) => void, signal: AbortSignal):
+    Promise<{ model: string; usage: AiUsage | null }> {
+    const response = await request(account, 'generate', signal, input)
+    const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    if (!response.body || type !== 'application/x-ndjson') {
+      void response.body?.cancel().catch(() => {})
+      throw new Error('AI 生成响应格式无效。')
+    }
+    let length = 0
+    let hasText = false
+    for await (const event of events(response.body, signal)) {
+      signal.throwIfAborted()
+      if (event.type === 'delta' && typeof event.text === 'string') {
+        length += Array.from(event.text).length
+        if (length > maxOutput) throw new Error('AI 生成结果超过 32,000 字，请缩短原文或分段生成。')
+        hasText ||= !!event.text.trim()
+        if (event.text) onDelta(event.text)
+      } else if (event.type === 'done' && typeof event.model === 'string' && event.model.trim()
+        && (event.usage === null || isUsage(event.usage))) {
+        if (!hasText) throw new Error('AI 未生成有效内容，请检查原文后重试。')
+        return { model: event.model, usage: event.usage }
+      } else if (event.type === 'error' && typeof event.message === 'string'
+        && event.message.length <= 300 && /[\u3400-\u9fff]/.test(event.message)) {
+        throw new Error(event.message)
+      } else {
+        throw new Error('AI 生成响应格式无效。')
+      }
+    }
+    signal.throwIfAborted()
+    throw new Error('AI 生成中断，未收到完整结果。')
+  },
+}

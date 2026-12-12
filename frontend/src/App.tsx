@@ -42,14 +42,14 @@ function Overview({ onNavigate, onImport }: { onNavigate: (page: Page) => void; 
     <>
       <div className="heading-row">
         <div><p className="eyebrow">YOUR CREATIVE SPACE <span>✳</span></p><h1>留住每一个灵感。</h1><p className="subtitle">把值得记录的内容，变成属于你的知识。</p></div>
-        <span className="phase-tag"><span /> 项目搭建中</span>
+        <span className="phase-tag"><span /> 本机工作区</span>
       </div>
 
       <section className="intro-card" aria-labelledby="start-title">
         <div className="intro-content">
           <div className="intro-label"><Icon name="spark" size={16} /> 从这里开始</div>
           <h2 id="start-title">好内容，值得被<br /><em>好好记录。</em></h2>
-          <p>导入字幕或文字稿，保留关键时间点，边看边整理自己的笔记。</p>
+          <p>导入字幕或文字稿，保留关键时间点。配置百炼后，还可以用 AI 提炼笔记要点。</p>
           <button className="text-button" onClick={() => onNavigate('notes')}>开始记录笔记 <Icon name="arrow" size={16} /></button>
         </div>
         <div className="intro-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-paper"><span className="paper-spark">✳</span><i /><i /><i /><i /></div><div className="art-star">✦</div><div className="art-dot" /></div>
@@ -64,7 +64,7 @@ function Overview({ onNavigate, onImport }: { onNavigate: (page: Page) => void; 
         </button>
         <button type="button" className="action-card action-card-button" onClick={onImport}>
           <span className="action-icon peach"><Icon name="upload" size={22} /></span>
-          <span className="action-body"><span className="card-title"><strong>导入字幕或文稿</strong></span><span className="action-description">从 SRT、VTT 或 TXT 文件新建笔记。</span></span>
+          <span className="action-body"><span className="card-title"><strong>导入字幕或文稿</strong></span><span className="action-description">直接创建草稿，或用 AI 整理字幕和文稿。</span></span>
           <Icon name="arrow" size={19} />
         </button>
       </div>
@@ -108,7 +108,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
       <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 项目初始化</div></div>
+      <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 本机存储</div></div>
     </aside>
     <main className="main">
       <div className="topbar">
