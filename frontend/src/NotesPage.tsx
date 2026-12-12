@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { notesApi } from './notesApi'
 import type { Note, NoteInput } from './notesApi'
+
+const NoteReader = lazy(() => import('./NoteReader'))
 
 type Draft = { id: string | null; updatedAt: string | null; title: string; content: string; original: NoteInput }
 const blankDraft = (): Draft => ({ id: null, updatedAt: null, title: '', content: '', original: { title: '', content: '' } })
@@ -17,9 +19,12 @@ interface NotesPageProps {
   onBlockChange: (dirty: boolean, busy: boolean) => void
   accountEmail: string
   initialDraft?: NoteInput
+  initialNoteId?: string
 }
 
-export default function NotesPage({ onBlockChange, accountEmail, initialDraft }: NotesPageProps) {
+export default function NotesPage({ onBlockChange, accountEmail, initialDraft, initialNoteId }: NotesPageProps) {
+  const requested = useRef(initialNoteId)
+  const [reading, setReading] = useState(false)
   const [notes, setNotes] = useState<Note[]>([])
   const [draft, setDraft] = useState<Draft | null>(() => initialDraft ? { ...blankDraft(), ...initialDraft } : null)
   const [loading, setLoading] = useState(true)
@@ -36,7 +41,16 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft }:
     setLoading(true)
     setError('')
     notesApi.list(accountEmail, controller.signal)
-      .then(setNotes)
+      .then((items) => {
+        if (controller.signal.aborted) return
+        setNotes(items)
+        if (!requested.current) return
+        const note = items.find((item) => item.id === requested.current)
+        requested.current = undefined
+        if (!note) { setError('这篇笔记已被删除。'); return }
+        setDraft(draftFrom(note))
+        setReading(true)
+      })
       .catch((err: unknown) => { if (!controller.signal.aborted) setError(message(err)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     notesApi.legacyCount(accountEmail, controller.signal)
@@ -61,6 +75,7 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft }:
     if (busy || (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) return
     setError('')
     setNotice('')
+    setReading(!!next.id && next.content.startsWith('视频来源：<https://www.bilibili.com/'))
     setDraft(next)
   }
 
@@ -141,20 +156,33 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft }:
       {legacyError && <div className="note-message note-error" role="alert">无法检查旧版笔记：{legacyError}<button onClick={() => setLoadVersion((n) => n + 1)}>重试</button></div>}
       {error && <div className="note-message note-error" role="alert">{error}{!draft && <button onClick={() => setLoadVersion((n) => n + 1)}>重试</button>}</div>}
       {notice && <p className="note-message note-success" role="status">{notice}</p>}
-      <div className="notes-layout">
+      <div className={reading && draft ? 'notes-layout reading' : 'notes-layout'}>
         <section className="notes-list-panel" aria-label="笔记列表">
           <div className="notes-list-heading"><h2>全部笔记</h2><span>{loading ? '加载中' : `${notes.length} 篇`}</span></div>
           {loading ? <p className="notes-empty">正在加载笔记…</p> : notes.length === 0 ? <p className="notes-empty">还没有笔记，点击右上角开始记录。</p> : (
             <ul className="notes-list">{notes.map((note) => (
               <li key={note.id}><button className={draft?.id === note.id ? 'note-list-item selected' : 'note-list-item'} disabled={busy} onClick={() => { if (draft?.id !== note.id) switchDraft(draftFrom(note)) }}>
-                <strong>{note.title}</strong><span>{note.content.trim().slice(0, 48) || '空白笔记'}</span><time dateTime={note.updated_at}>{formatDate(note.updated_at)}</time>
+                <strong>{note.title}</strong><span>{note.content.replace(/^视频来源：<[^>]+>\s*/, '').trim().slice(0, 48) || '空白笔记'}</span><time dateTime={note.updated_at}>{formatDate(note.updated_at)}</time>
               </button></li>
             ))}</ul>
           )}
         </section>
         <section className="note-editor" aria-label="笔记编辑器">
-          {draft ? <>
-            <div className="note-editor-heading"><div><p className="eyebrow">{draft.id ? 'EDIT NOTE' : 'NEW NOTE'}</p><h2>{draft.id ? '编辑笔记' : '新建笔记'}</h2></div><span className="note-save-state">{busy ? '处理中…' : dirty ? '未保存' : draft.id ? '已保存' : '新笔记'}</span></div>
+          {draft && reading ? <>
+            <div className="note-editor-heading">
+              <span className="note-save-state">{dirty ? '未保存' : '已保存'}</span>
+              <div className="reader-actions">
+                <button className="note-secondary" onClick={exportMarkdown}>导出 Markdown</button>
+                <button className="note-primary" onClick={() => setReading(false)}>编辑笔记</button>
+              </div>
+            </div>
+            <Suspense fallback={<p role="status">正在打开笔记…</p>}>
+              <NoteReader title={draft.title} content={draft.content} />
+            </Suspense>
+          </> : draft ? <>
+            <div className="note-editor-heading"><div><p className="eyebrow">{draft.id ? 'EDIT NOTE' : 'NEW NOTE'}</p><h2>{draft.id ? '编辑笔记' : '新建笔记'}</h2></div>
+              {draft.id && <button className="text-button" disabled={busy} onClick={() => setReading(true)}>阅读模式</button>}
+              <span className="note-save-state">{busy ? '处理中…' : dirty ? '未保存' : draft.id ? '已保存' : '新笔记'}</span></div>
             <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
             <input id="note-title" autoFocus={!!initialDraft} value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字" onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setNotice('') }} />
             <label htmlFor="note-content">正文 <span>支持 Markdown · {draft.content.length.toLocaleString('zh-CN')} / 1,000,000</span></label>

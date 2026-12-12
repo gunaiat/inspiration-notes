@@ -9,12 +9,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "tsc src/transcript.ts src/noteTemplates.ts src/fileLibrary.ts src/filesApi.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
+    "test": "tsc src/transcript.ts src/noteTemplates.ts src/fileLibrary.ts src/filesApi.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts src/videoTypes.ts src/videoLink.ts src/tasksApi.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
     "react": "19.2.0",
-    "react-dom": "19.2.0"
+    "react-dom": "19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/react": "19.2.2",
