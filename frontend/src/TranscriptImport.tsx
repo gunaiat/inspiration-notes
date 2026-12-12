@@ -62,7 +62,7 @@ export default function TranscriptImport({ accountEmail, sourceUrl, initialFile,
   useEffect(() => {
     if (!showLibrary) return
     const controller = new AbortController()
-    filesApi.list(accountEmail, controller.signal).then((items) => {
+    filesApi.list(accountEmail, controller.signal).then(({ items }) => {
       if (!controller.signal.aborted) setFiles(items)
     }).catch((err: unknown) => {
       if (controller.signal.aborted) return

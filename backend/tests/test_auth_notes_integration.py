@@ -1,4 +1,4 @@
-"""Exercise note isolation using real email-code sessions and cookies."""
+"""Exercise note isolation using real verified registrations and cookies."""
 
 from contextlib import ExitStack
 import sqlite3
@@ -6,7 +6,7 @@ import sqlite3
 from fastapi.testclient import TestClient
 import pytest
 
-from app import auth
+from app import auth, settings
 from app.main import app
 
 
@@ -25,9 +25,9 @@ def accounts(monkeypatch, tmp_path):
 
 def login(client, sent, email):
     assert client.post("/api/auth/request-code", json={"email": email}).status_code == 204
-    response = client.post("/api/auth/verify-code", json={"email": email, "code": sent[email]})
+    response = client.post("/api/auth/register", json={"email": email, "code": sent[email], "password": "test-password"})
     assert response.status_code == 200
-    assert response.json() == {"email": email}
+    assert response.json() == {"email": email, "is_admin": False}
 
 
 def test_real_sessions_isolate_notes_and_logout(accounts):
@@ -51,10 +51,10 @@ def test_real_sessions_isolate_notes_and_logout(accounts):
 
     # A stale tab must not revoke a different account's active session either.
     assert bob.post("/api/auth/logout", headers=headers).status_code == 409
-    assert bob.get("/api/auth/me").json() == {"email": "bob@example.com"}
+    assert bob.get("/api/auth/me").json() == {"email": "bob@example.com", "is_admin": False}
     assert alice.post("/api/auth/logout", headers=headers).status_code == 204
     assert alice.get("/api/notes").status_code == 401
-    assert bob.get("/api/auth/me").json() == {"email": "bob@example.com"}
+    assert bob.get("/api/auth/me").json() == {"email": "bob@example.com", "is_admin": False}
 
 
 def test_legacy_notes_require_explicit_import_into_one_real_account(accounts):
@@ -84,3 +84,28 @@ def test_legacy_notes_require_explicit_import_into_one_real_account(accounts):
     assert bob.get("/api/notes").json() == []
     assert bob.get("/api/notes/old-id").status_code == 404
     assert bob.post("/api/notes/import-legacy").json() == {"imported": 0}
+
+
+def test_first_password_preserves_legacy_identity_and_data_when_registration_is_closed(accounts, monkeypatch):
+    alice, old_tab, sent, database = accounts
+    email = "legacy@example.com"
+    token = "A" * 43
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE auth_users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL)")
+        db.execute("INSERT INTO auth_users VALUES ('legacy-id', ?, 123)", (email,))
+        db.execute("CREATE TABLE auth_sessions (token_digest TEXT PRIMARY KEY, user_id TEXT, expires_at INTEGER)")
+        db.execute("INSERT INTO auth_sessions VALUES (?, 'legacy-id', 9999999999)", (auth._token_digest(token),))
+        db.execute(
+            "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT, content TEXT, created_at TEXT, updated_at TEXT, owner_id TEXT)"
+        )
+        db.execute("INSERT INTO notes VALUES ('n', '旧笔记', '保留数据', '2025', '2025', 'legacy-id')")
+
+    monkeypatch.setattr(settings, "registration_enabled", lambda: False)
+    old_tab.cookies.set("inspiration_session", token)
+    assert old_tab.get("/api/auth/me").json() == {"email": email, "is_admin": False}
+    assert alice.post("/api/auth/login", json={"email": email, "password": "test-password"}).status_code == 401
+    login(alice, sent, email)
+    assert old_tab.get("/api/auth/me").status_code == 401
+    assert alice.get("/api/notes/n").json()["content"] == "保留数据"
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id,created_at,is_admin,is_active FROM auth_users").fetchall() == [("legacy-id", 123, 0, 1)]

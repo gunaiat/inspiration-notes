@@ -21,5 +21,6 @@ def clients(monkeypatch, tmp_path):
         guest = stack.enter_context(TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50003)))
         for client, email in [(alice, "alice@example.com"), (bob, "bob@example.com")]:
             assert client.post("/api/auth/request-code", json={"email": email}).status_code == 204
-            assert client.post("/api/auth/verify-code", json={"email": email, "code": sent[email]}).status_code == 200
+            registration = {"email": email, "code": sent[email], "password": "test-password"}
+            assert client.post("/api/auth/register", json=registration).status_code == 200
         yield alice, bob, guest

@@ -2,18 +2,22 @@
 
 from fastapi import FastAPI
 
+from app.admin import router as admin_router
 from app.ai import router as ai_router
 from app.auth import router as auth_router
 from app.files import router as files_router
 from app.notes import router as notes_router
+from app.settings import router as settings_router
 from app.tasks import router as tasks_router
 from app.templates import router as templates_router
 
 app = FastAPI(title="灵感笔记 API", version="0.1.0")
+app.include_router(admin_router)
 app.include_router(ai_router)
 app.include_router(auth_router)
 app.include_router(files_router)
 app.include_router(notes_router)
+app.include_router(settings_router)
 app.include_router(tasks_router)
 app.include_router(templates_router)
 
