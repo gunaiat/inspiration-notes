@@ -10,8 +10,10 @@ from app.notes import router as notes_router
 from app.settings import router as settings_router
 from app.tasks import router as tasks_router
 from app.templates import router as templates_router
+from app.video_jobs import lifespan, router as video_router
 
-app = FastAPI(title="灵感笔记 API", version="0.1.0")
+app = FastAPI(title="灵感笔记 API", version="0.1.0", lifespan=lifespan)
+app.include_router(video_router)
 app.include_router(admin_router)
 app.include_router(ai_router)
 app.include_router(auth_router)
