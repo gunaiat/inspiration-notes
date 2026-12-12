@@ -208,8 +208,16 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
           </div>
           <div className="model-field">
             <label htmlFor="model-key">API Key</label>
-            <input id="model-key" ref={keyInput} type="password" maxLength={512} autoComplete="new-password"
+            <input id="model-key" ref={keyInput} type="password" autoComplete="new-password"
               placeholder={keepKey ? '已保存，留空保留' : '请输入个人 API Key'} aria-describedby="model-key-help"
+              onPaste={(event) => {
+                // Password inputs silently join lines before the API can validate the pasted key.
+                if (/[\r\n]/.test(event.clipboardData.getData('text').trim())) {
+                  event.preventDefault()
+                  setNotice('')
+                  setError(new ModelError('API Key 中不能有换行，请只粘贴一行密钥。'))
+                }
+              }}
               onChange={(event) => { setHasKeyInput(!!event.target.value); setModels([]) }} />
             <small id="model-key-help">{saved.api_key_set && !keepKey ? '更换服务商或地址后，请重新输入密钥。' : '密钥保存后不再显示。切换到系统模型可清除。'}</small>
           </div>

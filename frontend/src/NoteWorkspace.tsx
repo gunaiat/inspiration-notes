@@ -12,8 +12,9 @@ interface Props {
   onDeleted: (id: string) => void
 }
 
-export default function NoteDialog({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
+export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted }: Props) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
   const [reading, setReading] = useState(!!saved)
   const [draft, setDraft] = useState<NoteInput>({ title: initial.title, content: initial.content })
@@ -22,15 +23,10 @@ export default function NoteDialog({ accountEmail, initial, onBlockChange, onClo
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
 
   useLayoutEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    return () => element.close()
-  }, [])
-
-  useLayoutEffect(() => {
-    const element = dialog.current!
+    const element = scroller.current!
     element.scrollTop = 0
-    if (!reading) element.querySelector('input')?.focus({ preventScroll: true })
+    const focus = reading ? back.current : element.querySelector('input')
+    focus?.focus({ preventScroll: true })
   }, [reading])
 
   useEffect(() => {
@@ -45,9 +41,17 @@ export default function NoteDialog({ accountEmail, initial, onBlockChange, onClo
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty, busy])
 
-  const close = () => {
+  function close() {
     if (!busy && (!dirty || window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) onClose()
   }
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) close()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
 
   async function save() {
     if (busy) return
@@ -91,10 +95,9 @@ export default function NoteDialog({ accountEmail, initial, onBlockChange, onClo
     URL.revokeObjectURL(url)
   }
 
-  return <dialog className="note-fullscreen" ref={dialog} aria-label={reading ? '笔记预览' : '笔记编辑器'}
-    onCancel={(event) => { event.preventDefault(); close() }}>
+  return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'}>
     <header className="note-toolbar">
-      <button type="button" className="text-button note-back" onClick={close} disabled={busy} aria-label="返回我的笔记">
+      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={busy} aria-label="返回我的笔记">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M21 12H3m7-7-7 7 7 7" /></svg>
         <span>我的笔记</span>
       </button>
@@ -106,20 +109,21 @@ export default function NoteDialog({ accountEmail, initial, onBlockChange, onClo
           : <button className="note-primary" disabled={busy} onClick={save}>保存笔记</button>}
       </div>
     </header>
-    <div className="note-sheet">
-      {error && <div className="note-message note-error" role="alert">{error}</div>}
-      {reading ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
-        <NoteReader title={draft.title || '未命名笔记'} content={draft.content} />
-        {!draft.content && <p className="notes-empty">这篇笔记还没有正文。</p>}
-      </Suspense> : <section className="note-editor" aria-label="编辑笔记">
-        <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
-        <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字"
-          onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setError('') }} />
-        <label htmlFor="note-content">正文 <span>支持 Markdown · {draft.content.length.toLocaleString('zh-CN')} / 1,000,000</span></label>
-        <textarea id="note-content" value={draft.content} maxLength={1000000} disabled={busy} placeholder="从一个想法开始…"
-          onChange={(event) => { setDraft({ ...draft, content: event.target.value }); setError('') }} />
-        {saved && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}
-      </section>}
+    <div className="note-scroll" ref={scroller}>
+      <div className={reading ? 'note-sheet' : 'note-sheet editing'}>
+        {error && <div className="note-message note-error" role="alert">{error}</div>}
+        {reading ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
+          <NoteReader title={draft.title || '未命名笔记'} content={draft.content} />
+        </Suspense> : <section className="note-editor" aria-label="编辑笔记">
+          <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
+          <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字"
+            onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setError('') }} />
+          <label htmlFor="note-content">正文 <span>支持 Markdown · {draft.content.length.toLocaleString('zh-CN')} / 1,000,000</span></label>
+          <textarea id="note-content" value={draft.content} maxLength={1000000} disabled={busy} placeholder="从一个想法开始…"
+            onChange={(event) => { setDraft({ ...draft, content: event.target.value }); setError('') }} />
+          {saved && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}
+        </section>}
+      </div>
     </div>
-  </dialog>
+  </section>
 }

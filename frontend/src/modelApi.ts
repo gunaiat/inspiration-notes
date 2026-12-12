@@ -31,6 +31,18 @@ const errors: Record<number, string> = {
   503: '无法读取已保存的密钥，请联系管理员检查本机配置。',
 }
 
+const discoveryErrors = new Map([
+  ['auth', '模型服务鉴权失败，请确认 API Key 有效且有权查看模型列表。'],
+  ['quota', '服务商额度不足或请求过于频繁，请检查可用额度或稍后重试。'],
+  ['endpoint', '无法访问模型列表接口，请核对请求地址，确认服务商支持 OpenAI 兼容的 /models 接口。'],
+  ['network', '无法连接模型服务，请检查网络和请求地址。'],
+  ['timeout', '获取模型列表超时，请稍后重试。'],
+  ['address', '请求地址必须指向公网 HTTPS 服务，请检查地址和域名解析。'],
+  ['invalid', '服务商返回的模型列表格式无效，请检查接口兼容性，或手动输入模型 ID。'],
+  ['empty', '服务商未返回可用模型，请检查模型权限，或手动输入模型 ID。'],
+  ['unavailable', '模型服务暂时不可用，请稍后重试。'],
+])
+
 async function request(account: string, method: 'GET' | 'PUT' | 'POST', data?: object, signal?: AbortSignal) {
   signal?.throwIfAborted()
   let response: Response
@@ -54,6 +66,10 @@ async function request(account: string, method: 'GET' | 'PUT' | 'POST', data?: o
   if (!response.ok) {
     void response.body?.cancel().catch(() => {})
     if (response.status === 401) throw new ModelError('登录已失效，请刷新页面后重新登录。', 'session')
+    if (method === 'POST' && response.status === 502) {
+      const reason = discoveryErrors.get(response.headers.get('X-Model-Error') ?? '')
+      if (reason) throw new ModelError(reason)
+    }
     throw new ModelError(errors[response.status] ?? '请求失败，请稍后重试。')
   }
   const result: unknown = await response.json().catch(() => null)
@@ -93,13 +109,14 @@ export function canUseSavedKey(saved: ModelConfig, draft: Connection) {
   return saved.api_key_set && saved.provider === draft.provider && saved.base_url === draft.base_url.trim()
 }
 
-function connection(saved: ModelConfig, draft: Connection, key: string) {
+function connection(saved: ModelConfig, draft: Connection, input: string) {
   const base_url = draft.base_url.trim()
+  const key = input.trim()
   if (!validBase(draft.provider, base_url)) {
     throw new ModelError('请填写公网 HTTPS 请求地址，不要包含账号、密码、查询参数或片段。')
   }
-  if (key && (!/^[!-~]{1,512}$/.test(key) || base_url.includes(key))) {
-    throw new ModelError('请检查 API Key，确保没有空格或换行，且未写入请求地址。')
+  if (input && (!/^[!-~]{1,512}$/.test(key) || base_url.includes(key))) {
+    throw new ModelError('API Key 最多 512 个可见 ASCII 字符，不能含空格或换行，也不能写入请求地址。')
   }
   if (!key && !canUseSavedKey(saved, draft)) {
     throw new ModelError(saved.api_key_set ? '服务商或地址已更改，请重新输入 API Key。' : '请填写 API Key。')
@@ -121,13 +138,15 @@ export const modelApi = {
     }
     const fields = connection(saved, draft, key)
     const model = draft.model.trim()
-    if (!isModel(model) || (key && model.includes(key))) throw new ModelError('请填写有效的模型 ID，最多 200 个字符且不能包含空格或密钥。')
-    return settings(await request(account, 'PUT', { ...fields, enabled: true, model }, signal), key)
+    if (!isModel(model) || (fields.api_key && model.includes(fields.api_key))) throw new ModelError('请填写有效的模型 ID，最多 200 个字符且不能包含空格或密钥。')
+    return settings(await request(account, 'PUT', { ...fields, enabled: true, model }, signal), fields.api_key)
   },
   async models(account: string, saved: ModelConfig, draft: Connection, key: string, signal?: AbortSignal) {
-    const result = await request(account, 'POST', connection(saved, draft, key), signal)
+    const fields = connection(saved, draft, key)
+    const result = await request(account, 'POST', fields, signal)
+    const secret = fields.api_key
     if (!isRecord(result) || !Array.isArray(result.models) || !result.models.every(isModel)
-      || (key && result.models.some((name) => name.includes(key)))) {
+      || (secret && result.models.some((name) => name.includes(secret)))) {
       throw new ModelError('模型列表格式无效，请重试或手动输入模型 ID。')
     }
     return [...new Set(result.models)]

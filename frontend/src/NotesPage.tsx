@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
 import { isRunning, tasksApi, taskStatusNames, type Task } from './tasksApi'
 import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
-import NoteDialog from './NoteDialog'
+import NoteWorkspace from './NoteWorkspace'
 import './library.css'
 
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
@@ -15,7 +15,8 @@ function formatDate(value: string) {
 interface NotesPageProps {
   onBlockChange: (dirty: boolean, busy: boolean) => void
   accountEmail: string
-  initialDraft?: NoteInput
+  opened?: Note | NoteInput
+  setOpened: (note?: Note | NoteInput) => void
   initialNoteId?: string
   history?: boolean
   onGenerate: (url: string, templateId?: string) => void
@@ -23,9 +24,9 @@ interface NotesPageProps {
 
 const filters = { all: '全部', notes: '笔记', tasks: '任务记录', active: '进行中' } as const
 
-export default function NotesPage({ onBlockChange, accountEmail, initialDraft, initialNoteId, history, onGenerate }: NotesPageProps) {
+export default function NotesPage({ onBlockChange, accountEmail, opened, setOpened, initialNoteId, history, onGenerate }: NotesPageProps) {
   const requested = useRef(initialNoteId)
-  const [opened, setOpened] = useState<Note | NoteInput | null>(initialDraft ?? null)
+  const returnScroll = useRef(0)
   const [notes, setNotes] = useState<Note[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [filter, setFilter] = useState<LibraryFilter>(history ? 'tasks' : 'all')
@@ -79,7 +80,7 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft, i
     }
     void load()
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [accountEmail, busy, opened, loadVersion])
+  }, [accountEmail, busy, opened, loadVersion, setOpened])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -137,11 +138,28 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft, i
     } finally { setBusy(false) }
   }
 
+  useLayoutEffect(() => {
+    if (!opened) window.scrollTo(0, returnScroll.current)
+  }, [opened])
+
   function open(note: Note | NoteInput) {
     setNotice('')
     setError('')
+    returnScroll.current = window.scrollY
     setOpened(note)
   }
+
+  if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    onClose={() => setOpened()}
+    onSaved={(note) => {
+      setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
+      if (!('id' in opened)) { setFilter('all'); setQuery('') }
+    }}
+    onDeleted={(id) => {
+      setNotes((items) => items.filter((item) => item.id !== id))
+      setOpened()
+      setNotice('笔记已删除。')
+    }} />
 
   const disabled = busy || loading
   return <>
@@ -207,16 +225,5 @@ export default function NotesPage({ onBlockChange, accountEmail, initialDraft, i
         })}
       </ul>
     </section>
-    {opened && <NoteDialog initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
-      onClose={() => setOpened(null)}
-      onSaved={(note) => {
-        setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
-        if (!('id' in opened)) { setFilter('all'); setQuery('') }
-      }}
-      onDeleted={(id) => {
-        setNotes((items) => items.filter((item) => item.id !== id))
-        setOpened(null)
-        setNotice('笔记已删除。')
-      }} />}
   </>
 }

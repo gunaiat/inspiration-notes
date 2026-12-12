@@ -168,4 +168,4 @@ async def discover_models(payload: DiscoveryInput, current: ModelInput = Depends
     try:
         return {"models": await model_http.list_models(payload.base_url, api_key)}
     except model_http.ProviderError as exc:
-        raise HTTPException(502, str(exc)) from None
+        raise HTTPException(502, str(exc), headers={"X-Model-Error": exc.code}) from None
