@@ -67,6 +67,7 @@
 .video-options summary { cursor: pointer; font-weight: 550; }
 .video-options textarea { margin-top: 10px; display: block; width: 100%; padding: 12px; border: 1px solid #dde5df; color: inherit; font: inherit; line-height: 1.6; resize: vertical; border-radius: 8px; }
 .video-submit { margin-top: 23px; padding-top: 21px; border-top: 1px solid #edf1ed; }
+.video-submit > div { min-width: 0; overflow-wrap: anywhere; }
 .video-submit p, .video-progress p { color: #64766c; font-size: 12px; margin: 0; line-height: 1.8; }
 .video-submit .note-primary { display: flex; gap: 8px; align-items: center; justify-content: center; min-height: 46px; min-width: 154px; font-size: 15px; }
 .video-config, .video-progress { margin-top: 19px; border-radius: 10px; padding: 13px 15px; background: #faf5e8; color: #725729; line-height: 1.65; font-size: 13px; }

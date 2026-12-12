@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import ModelSettings from './ModelSettings'
 import NotesPage from './NotesPage'
 import VideoWorkspace from './VideoWorkspace'
 import TasksPage from './TasksPage'
@@ -12,8 +13,8 @@ import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
 
-type Page = 'overview' | 'notes' | 'tasks' | 'templates' | 'files'
-type IconName = 'spark' | 'grid' | 'note' | 'clock' | 'template' | 'folder'
+type Page = 'overview' | 'notes' | 'tasks' | 'templates' | 'files' | 'models'
+type IconName = 'spark' | 'grid' | 'note' | 'clock' | 'template' | 'folder' | 'sliders'
 
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'overview', label: '工作台', icon: 'grid' },
@@ -21,6 +22,7 @@ const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'files', label: '文件库', icon: 'folder' },
   { id: 'tasks', label: '任务记录', icon: 'clock' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
+  { id: 'models', label: '模型设置', icon: 'sliders' },
 ]
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
@@ -29,6 +31,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
     note: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+    sliders: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
     folder: <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" />,
     template: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M12.5 8H17M12.5 12H17" /></>,
   }
@@ -44,7 +47,9 @@ interface View {
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, initialDraft, noteId, videoUrl, templateId }, setView] = useState<View>({ page: 'overview' })
+  const [{ page, initialDraft, noteId, videoUrl, templateId }, setView] = useState<View>(() => ({
+    page: new URLSearchParams(window.location.search).get('page') === 'models' ? 'models' : 'overview',
+  }))
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
   const startVideo = (url: string, type?: string) => setView({ page: 'overview', videoUrl: url, templateId: type })
   const [importSource, setImportSource] = useState<{ url?: string; file?: File } | null>(null)
@@ -59,12 +64,12 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
   const navigate = (next: Page) => {
     if (next === page) return
     if (noteBlock.busy) return
-    if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？')) return
+    if (noteBlock.dirty && !window.confirm('当前页面有未保存的修改，确定放弃吗？')) return
     setView({ page: next })
   }
   const logout = async () => {
     if (loggingOut || noteBlock.busy) return
-    if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，退出后将丢失。确定退出吗？')) return
+    if (noteBlock.dirty && !window.confirm('当前页面有未保存的修改，退出后将丢失。确定退出吗？')) return
     setLoggingOut(true)
     setLogoutError('')
     try {
@@ -97,6 +102,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
           onOpen={openNote} onHistory={() => navigate('tasks')} onImport={() => setImportSource({})}
           onTemplates={(url) => setView({ page: 'templates', videoUrl: url })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} initialDraft={initialDraft} initialNoteId={noteId} />}
+        {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'files' && <FilesPage accountEmail={session.email} onBlockChange={onBlockChange} onImport={(file) => setImportSource({ file })} />}
         {page === 'tasks' && <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} onGenerate={startVideo} onOpen={openNote} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id)} />}

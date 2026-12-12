@@ -113,7 +113,7 @@ def test_generates_one_private_note_and_charges_one_job(clients, video):
         assert speech.transcribe.await_args.args == (AUDIO.audio_url,)
         assert speech.transcribe.await_args.kwargs["api_key"] == KEY
     bailian.stream.assert_called_once_with(
-        api_key=KEY, model="test-note-model", text=video.transcript or TRANSCRIPT,
+        api_key=KEY, model="test-note-model", base_url=None, text=video.transcript or TRANSCRIPT,
         template=PAYLOAD["template"], instructions=PAYLOAD["instructions"],
     )
     note_path = "/api/notes/" + task["note_id"]
@@ -271,3 +271,39 @@ def test_restart_marks_interrupted_work_failed_without_replaying_it(clients):
     bilibili.resolve.assert_not_awaited()
     speech.transcribe.assert_not_awaited()
     bailian.stream.assert_not_called()
+
+
+@pytest.mark.parametrize("has_asr", [True, False])
+def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeypatch, has_asr):
+    alice, bob, _ = clients
+    if not has_asr:
+        monkeypatch.delenv("DASHSCOPE_API_KEY")
+    personal = {
+        "version": 0, "enabled": True, "provider": "custom", "base_url": "https://example.com/v1",
+        "model": "my-model", "api_key": "my-personal-key",
+    }
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).status_code == 200
+    status = alice.get(STATUS).json()
+    assert status["personal"] and status["provider_host"] == "example.com"
+    assert status["asr_configured"] is has_asr
+    assert not bob.get(STATUS).json()["personal"]
+    bilibili.resolve.return_value = AUDIO
+    task = finished(alice, start(alice))
+    if has_asr:
+        speech.transcribe.assert_awaited_once()
+        assert speech.transcribe.await_args.kwargs["api_key"] == KEY
+    else:
+        assert task["status"] == "failed" and "语音识别" in task["message"]
+        assert alice.get(STATUS).json()["calls"] == 0
+        speech.transcribe.assert_not_awaited()
+        bailian.stream.assert_not_called()
+        bilibili.resolve.return_value = CAPTIONS
+        task = finished(alice, start(alice))
+    assert task["status"] == "completed"
+    assert alice.get(STATUS).json()["calls"] == 1
+    bailian.stream.assert_called_once_with(
+        api_key=personal["api_key"], model=personal["model"], base_url=personal["base_url"],
+        text=TRANSCRIPT if has_asr else CAPTIONS.transcript, template=PAYLOAD["template"],
+        instructions=PAYLOAD["instructions"],
+    )
+    assert all(value not in alice.get("/api/tasks").text for value in (KEY, personal["api_key"]))

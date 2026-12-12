@@ -108,8 +108,10 @@ def _environment() -> Settings:
     )
 
 
-def _cipher(db: sqlite3.Connection, *, create: bool = False) -> Fernet:
-    path = Path(db.execute("PRAGMA database_list").fetchone()["file"] + ".settings.key")
+def local_cipher(
+    db: sqlite3.Connection, *, suffix: Literal[".settings.key", ".models.key"] = ".settings.key", create: bool = False
+) -> Fernet:
+    path = Path(db.execute("PRAGMA database_list").fetchone()["file"] + suffix)
     try:
         if create and not path.exists():
             create_private_file(path, Fernet.generate_key())
@@ -140,7 +142,7 @@ def _read(db: sqlite3.Connection) -> Settings:
     if row is None:
         raise HTTPException(503, _KEY_ERROR)
     try:
-        return Settings.model_validate_json(_cipher(db).decrypt(row["ciphertext"]))
+        return Settings.model_validate_json(local_cipher(db).decrypt(row["ciphertext"]))
     except (InvalidToken, ValueError, TypeError):
         raise HTTPException(503, _KEY_ERROR) from None
 
@@ -199,7 +201,7 @@ def save_settings(payload: Settings, owner_id: str = Depends(auth.require_admin)
         current = _read(db)
         updated = _merge(current, payload)
         # Authenticate the whole snapshot, including the server bound to the SMTP password.
-        encrypted = _cipher(db, create=current.version == 0).encrypt(updated.model_dump_json().encode())
+        encrypted = local_cipher(db, create=current.version == 0).encrypt(updated.model_dump_json().encode())
         db.execute("CREATE TABLE IF NOT EXISTS admin_settings (id INTEGER PRIMARY KEY CHECK(id=1), ciphertext BLOB NOT NULL)")
         db.execute(
             "INSERT INTO admin_settings VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET ciphertext=excluded.ciphertext",

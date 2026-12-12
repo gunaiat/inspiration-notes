@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 import json
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -11,10 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Send
 
-from app import ai_usage, bailian
+from app import ai_usage, bailian, settings, user_models
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
-from app.settings import ai_configuration
 
 
 router = APIRouter(
@@ -38,6 +38,9 @@ class GenerationInput(BaseModel):
 
 class AIStatus(BaseModel):
     configured: bool
+    personal: bool
+    provider_host: str
+    asr_configured: bool
     model: str
     call_limit: int | None
     calls: int = 0
@@ -50,17 +53,24 @@ class AIStatus(BaseModel):
 @router.get("/status")
 def get_status(response: Response, owner_id: str = Depends(require_user)) -> AIStatus:
     response.headers["Cache-Control"] = "no-store"
-    key, model = ai_configuration()
-    return AIStatus(configured=bool(key), model=model, **ai_usage.for_account(owner_id))
+    key, model, base_url = user_models.configuration(owner_id)
+    return AIStatus(
+        configured=bool(key), model=model, personal=bool(base_url),
+        provider_host=urlsplit(base_url).netloc if base_url else "",
+        asr_configured=bool(settings.ai_configuration()[0] if base_url else key),
+        **ai_usage.for_account(owner_id),
+    )
 
 
 def _line(**event) -> str:
     return json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-async def _events(owner_id: str, payload: GenerationInput, key: str, model: str) -> AsyncIterator[str]:
+async def _events(
+    owner_id: str, payload: GenerationInput, key: str, model: str, base_url: str | None,
+) -> AsyncIterator[str]:
     try:
-        source = bailian.stream(api_key=key, model=model, **payload.model_dump())
+        source = bailian.stream(api_key=key, model=model, base_url=base_url, **payload.model_dump())
         has_text = False
         async with aclosing(source):
             async for event in source:
@@ -105,11 +115,11 @@ def generate(
     owner_id: str = Depends(require_user),
 ) -> StreamingResponse:
     # require_user checks the account value. This paid operation also requires its presence.
-    key, model = ai_configuration()
+    key, model, base_url = user_models.configuration(owner_id)
     if not key:
-        raise HTTPException(status_code=503, detail="尚未配置百炼 API Key。")
+        raise HTTPException(status_code=503, detail="请先在模型设置中配置生成模型。")
     ai_usage.start_call(owner_id)
     return _NoteStream(
-        _events(owner_id, payload, key, model),
+        _events(owner_id, payload, key, model, base_url),
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

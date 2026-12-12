@@ -18,6 +18,7 @@ PAYLOAD = {"text": "原始字幕内容", "template": "私人模板", "instructio
 USAGE = {"prompt_tokens": 50, "completion_tokens": 17, "total_tokens": 67}
 EMPTY = {
     "configured": True, "model": "qwen-plus", "call_limit": None, "calls": 0, "metered_calls": 0,
+    "personal": False, "provider_host": "", "asr_configured": True,
     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 }
 
@@ -123,7 +124,7 @@ def test_access_and_missing_configuration(clients, monkeypatch):
     for key in ("", " \t "):
         monkeypatch.setenv("DASHSCOPE_API_KEY", key)
         assert alice.post(GENERATE, headers=ACCOUNT, json=PAYLOAD).status_code == 503
-        assert alice.get(STATUS).json() == {**EMPTY, "configured": False}
+        assert alice.get(STATUS).json() == {**EMPTY, "configured": False, "asr_configured": False}
 
 
 def test_validation_rejects_overflow_without_returning_source(clients):
@@ -164,11 +165,14 @@ def test_stream_and_account_aggregates_without_content_storage(clients, monkeypa
             {"type": "delta", "text": "生成的私密结果"},
             {"type": "done", "model": "custom-model", "usage": None if len(calls) == 2 else USAGE},
         ]
-        assert calls[-1] == {"api_key": KEY, "model": "custom-model", "template": "", "instructions": "", **payload}
+        assert calls[-1] == {
+            "api_key": KEY, "model": "custom-model", "base_url": None, "template": "", "instructions": "", **payload,
+        }
     assert bob.get(STATUS).json() == {**EMPTY, "model": "custom-model"}
     monkeypatch.delenv("DASHSCOPE_API_KEY")
     assert alice.get(STATUS).json() == {
         "configured": False, "model": "custom-model", "call_limit": None, "calls": 3, "metered_calls": 2,
+        "personal": False, "provider_host": "", "asr_configured": False,
         "prompt_tokens": 100, "completion_tokens": 34, "total_tokens": 134,
     }
     assert alice.get("/api/notes").json() == []

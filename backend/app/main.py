@@ -10,6 +10,7 @@ from app.notes import router as notes_router
 from app.settings import router as settings_router
 from app.tasks import router as tasks_router
 from app.templates import router as templates_router
+from app.user_models import router as user_models_router
 from app.video_jobs import lifespan, router as video_router
 
 app = FastAPI(title="灵感笔记 API", version="0.1.0", lifespan=lifespan)
@@ -22,6 +23,7 @@ app.include_router(notes_router)
 app.include_router(settings_router)
 app.include_router(tasks_router)
 app.include_router(templates_router)
+app.include_router(user_models_router)
 
 
 @app.get("/api/health", tags=["health"])

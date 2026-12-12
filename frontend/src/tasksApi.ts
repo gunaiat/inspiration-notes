@@ -40,7 +40,7 @@ const httpErrors: Record<number, string> = {
   413: '提交的内容过长，请精简模板或补充要求。',
   422: '请检查视频链接、笔记类型和提示词格式。',
   429: '当前账号已达到调用上限，请联系管理员调整额度。',
-  503: 'AI 服务尚未配置，请联系管理员检查模型设置。',
+  503: '无法读取生成模型配置，请检查模型设置。',
 }
 
 function isTask(value: unknown): value is Task {

@@ -6,6 +6,9 @@ export interface AiUsage {
 
 export interface AiStatus extends AiUsage {
   configured: boolean
+  personal: boolean
+  provider_host: string
+  asr_configured: boolean
   model: string
   call_limit: number | null
   calls: number
@@ -25,7 +28,7 @@ const httpErrors: Record<number, string> = {
   413: '提交的内容过长，请缩短原文或分段生成。',
   422: '原文不能为空，请检查原文、模板和补充要求的长度。',
   429: '当前账号已达到 AI 调用上限，请联系管理员调整额度。',
-  503: 'AI 服务尚未配置或无法读取配置，请联系管理员。',
+  503: 'AI 服务尚未配置或无法读取配置，请检查模型设置。',
 }
 
 async function request(account: string, path: string, signal?: AbortSignal, input?: AiInput) {
@@ -64,6 +67,8 @@ function isUsage(value: unknown): value is AiUsage {
 
 function isStatus(value: unknown): value is AiStatus {
   return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
+    && typeof value.personal === 'boolean' && typeof value.asr_configured === 'boolean'
+    && typeof value.provider_host === 'string' && (!value.personal || !!value.provider_host)
     && (value.call_limit === null || isCount(value.call_limit))
     && isCount(value.calls) && isCount(value.metered_calls) && isUsage(value)
 }
