@@ -1,0 +1,89 @@
+.ai-entry.note-secondary { background: #edf5ee; color: #315e4c; }
+.ai-entry span { margin-right: 4px; }
+dialog.ai-dialog {
+  width: min(660px, 94vw);
+  padding-bottom: 0;
+  overflow-wrap: anywhere;
+}
+.ai-dialog h2 span { color: #629377; margin-right: 4px; }
+.ai-file, .ai-usage, .ai-disclosure, .ai-label span {
+  font-size: 12px;
+  font-weight: 400;
+  color: #617568;
+  line-height: 1.7;
+}
+.ai-file { margin: 8px 0 16px; }
+.ai-model {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 20px;
+  color: #315e4c;
+  background: #edf5ee;
+}
+.ai-input, .ai-setup {
+  padding: 13px 15px;
+  border-radius: 10px;
+  line-height: 1.7;
+  background: #f1f6f1;
+  font-size: 13px;
+  color: #365d4a;
+}
+.ai-setup p { margin: 7px 0 12px; }
+.ai-setup a { color: inherit; font-weight: 650; margin: 0 3px; }
+.ai-input summary { cursor: pointer; }
+.ai-input[open] summary { margin-bottom: 12px; }
+.ai-input pre {
+  margin: 5px 0 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: white;
+  max-height: 23dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+}
+.ai-label, .ai-attach {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.ai-label {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-weight: 600;
+  margin: 17px 0 8px;
+}
+.ai-dialog textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 76px;
+  border: 1px solid #dce8de;
+  color: #304a3c;
+  border-radius: 9px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.ai-dialog :is(textarea, summary, pre):focus-visible { outline: 2px solid #75a48e; outline-offset: 2px; }
+.ai-disclosure { color: #705834; margin: 10px 0 0; }
+.ai-dialog .note-message { margin: 12px 0; }
+.ai-result .import-preview { background: #fbfcfa; min-height: 80px; }
+.ai-attach { cursor: pointer; margin-top: 14px; }
+.ai-attach input { accent-color: #315e4c; width: 16px; height: 16px; margin: 0; }
+.ai-usage { margin: 14px 0 0; }
+.ai-actions.import-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: 16px;
+  padding: 14px 0 20px;
+  border-top: 1px solid #edf1ed;
+  background: white;
+}
+.ai-actions > button:first-child { margin-right: auto; }
+@media (max-width: 440px) {
+  .ai-actions.import-actions { gap: 7px; }
+  .ai-actions button, .transcript-dialog .import-actions button { padding: 9px; font-size: 12px; }
+}

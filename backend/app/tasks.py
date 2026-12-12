@@ -1,7 +1,4 @@
-"""Persistent, account-scoped Bilibili video submissions.
-
-Creating a task only records a URL. No video is fetched or processed yet.
-"""
+"""Account-scoped video jobs and previously bookmarked links."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -49,10 +46,20 @@ class TaskInput(BaseModel):
         return value
 
 
-class Task(TaskInput):
+class Task(BaseModel):
     id: str
-    status: Literal["awaiting_integration"]
+    url: str
+    status: Literal["awaiting_integration", "resolving", "transcribing", "generating", "completed", "failed", "cancelled"]
     created_at: str
+    title: str | None = None
+    note_type: str | None = None
+    template_id: str | None = None
+    note_id: str | None = None
+    message: str | None = None
+
+
+_FIELDS = "id, url, status, created_at, title, note_type, template_id, note_id, message"
+ACTIVE = ("resolving", "transcribing", "generating")
 
 
 def _connect() -> sqlite3.Connection:
@@ -68,23 +75,41 @@ def _connect() -> sqlite3.Connection:
             )"""
         )
         connection.execute("CREATE INDEX IF NOT EXISTS tasks_owner_created ON tasks(owner_id, created_at DESC, id DESC)")
+        extras = {"title", "note_type", "template_id", "note_id", "message"}
+        if extras - {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+                for column in sorted(extras - columns):
+                    connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
     except Exception:
         connection.close()
         raise
     return connection
 
 
-@router.get("", response_model=list[Task])
+@router.get("", response_model=list[Task], response_model_exclude_none=True)
 def list_tasks(owner_id: str = Depends(require_user)) -> list[Task]:
     with closing(_connect()) as connection:
         rows = connection.execute(
-            "SELECT id, url, status, created_at FROM tasks WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
+            f"SELECT {_FIELDS} FROM tasks WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
             (owner_id,),
         ).fetchall()
         return [Task(**dict(row)) for row in rows]
 
 
-@router.post("", response_model=Task, status_code=status.HTTP_201_CREATED)
+@router.get("/{task_id}", response_model_exclude_none=True)
+def get_task(task_id: str, owner_id: str = Depends(require_user)) -> Task:
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT {_FIELDS} FROM tasks WHERE id = ? AND owner_id = ?", (task_id, owner_id)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return Task(**dict(row))
+
+
+@router.post("", response_model=Task, response_model_exclude_none=True, status_code=status.HTTP_201_CREATED)
 def create_task(payload: TaskInput, owner_id: str = Depends(require_user)) -> Task:
     task = Task(
         id=str(uuid4()),
@@ -103,6 +128,10 @@ def create_task(payload: TaskInput, owner_id: str = Depends(require_user)) -> Ta
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(task_id: str, owner_id: str = Depends(require_user)) -> Response:
     with closing(_connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT status FROM tasks WHERE id=? AND owner_id=?", (task_id, owner_id)).fetchone()
+        if row and row["status"] in ACTIVE:
+            raise HTTPException(status_code=409, detail="请先停止正在处理的任务。")
         cursor = connection.execute("DELETE FROM tasks WHERE id = ? AND owner_id = ?", (task_id, owner_id))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")

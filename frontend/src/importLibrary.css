@@ -1,0 +1,37 @@
+.import-library-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.import-library-list {
+  list-style: none;
+  padding: 5px;
+  margin: 8px 0 0;
+  max-height: 28dvh;
+  overflow: auto;
+  border: 1px solid #dce8de;
+  border-radius: 10px;
+}
+
+.import-library-list button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  color: #304d3d;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.import-library-list button:hover { background: #edf5ed; }
+.import-library-list button:focus-visible { outline-offset: -2px; }
+.import-library-list span { font-size: 12px; color: #617568; }

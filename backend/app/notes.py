@@ -1,13 +1,13 @@
 """Account-scoped notes with an explicit import for local legacy data."""
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
 import sqlite3
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator
 
+from app import timestamps
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
@@ -65,20 +65,6 @@ def _connect() -> sqlite3.Connection:
     return connection
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
-def _next_timestamp(previous: str) -> str:
-    current = _now()
-    if current > previous:
-        return current
-    # Preserve a unique, increasing version even if the system clock moves back
-    # or two writes occur within the same clock tick.
-    next_time = datetime.fromisoformat(previous.replace("Z", "+00:00")) + timedelta(microseconds=1)
-    return next_time.isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
 def _get_note(connection: sqlite3.Connection, note_id: str, owner_id: str) -> Note:
     row = connection.execute(
         "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ? AND owner_id = ?",
@@ -101,14 +87,18 @@ def list_notes(owner_id: str = Depends(require_user)) -> list[Note]:
 
 @router.post("", response_model=Note, status_code=status.HTTP_201_CREATED)
 def create_note(payload: NoteInput, owner_id: str = Depends(require_user)) -> Note:
-    note_id = str(uuid4())
-    timestamp = _now()
     with closing(_connect()) as connection, connection:
-        connection.execute(
-            "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (note_id, payload.title, payload.content, timestamp, timestamp, owner_id),
-        )
-        return _get_note(connection, note_id, owner_id)
+        return insert_note(connection, payload, owner_id)
+
+
+def insert_note(connection: sqlite3.Connection, payload: NoteInput, owner_id: str) -> Note:
+    note_id = str(uuid4())
+    timestamp = timestamps.now()
+    connection.execute(
+        "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (note_id, payload.title, payload.content, timestamp, timestamp, owner_id),
+    )
+    return _get_note(connection, note_id, owner_id)
 
 
 @router.get("/legacy-count")
@@ -136,7 +126,7 @@ def update_note(note_id: str, payload: NoteUpdate, owner_id: str = Depends(requi
         existing = _get_note(connection, note_id, owner_id)
         cursor = connection.execute(
             "UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND updated_at = ?",
-            (payload.title, payload.content, _next_timestamp(existing.updated_at), note_id, owner_id, payload.expected_updated_at),
+            (payload.title, payload.content, timestamps.next_timestamp(existing.updated_at), note_id, owner_id, payload.expected_updated_at),
         )
         if cursor.rowcount == 0:
             _get_note(connection, note_id, owner_id)  # Distinguish deletion from a conflicting edit.
@@ -153,4 +143,9 @@ def delete_note(note_id: str, expected_updated_at: str = Query(min_length=1, max
         if cursor.rowcount == 0:
             _get_note(connection, note_id, owner_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
+        if any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)")):
+            connection.execute(
+                "UPDATE tasks SET note_id=NULL, message='笔记已删除' WHERE note_id=? AND owner_id=?",
+                (note_id, owner_id),
+            )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

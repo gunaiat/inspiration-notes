@@ -1,0 +1,81 @@
+.library-heading { flex-wrap: wrap; }
+.library-heading > div:last-child, .library-actions, .library-toolbar, .library-filters, .library-meta,
+.note-toolbar, .note-tools { display: flex; align-items: center; gap: 10px; }
+.library { background: white; border: 1px solid #e0e9e2; border-radius: 16px; padding: 0 24px; }
+.library-toolbar { min-height: 74px; padding: 16px 0; flex-wrap: wrap; gap: 12px 16px; }
+.library-toolbar .text-button { color: #426551; font-size: 13px; }
+.library-toolbar input {
+  margin-left: auto; width: min(255px, 100%); min-width: 0; border: 1px solid #dce6de;
+  border-radius: 9px; background: #fbfcfa; padding: 10px 14px; color: inherit; font: inherit; font-size: 13px;
+}
+.library-toolbar input:focus { outline: 2px solid #95b9a4; }
+.library-filters { gap: 4px; flex-wrap: wrap; }
+.library-filters button, .library-info h2 button {
+  border: none; font: inherit; color: inherit; background: none; text-align: left; cursor: pointer;
+}
+.library-filters button { border-radius: 8px; font-size: 13px; padding: 9px 11px; color: #516c5f; white-space: nowrap; }
+.library-filters span { font-size: 12px; font-variant-numeric: tabular-nums; margin-left: 3px; color: #627b6d; }
+.library-filters button:hover { background: #f6f8f5; }
+.library-filters button[aria-pressed=true] { background: #e8f3e9; color: #24563e; font-weight: 650; }
+.library .notes-empty { text-align: center; padding: 50px 12px; color: #64786d; border-top: 1px solid #edf1ed; margin: 0; font-size: 14px; }
+.library-progress { font-size: 12px; color: #416b55; margin: 0 0 14px; }
+.library-list { list-style: none; margin: 0; padding: 0; }
+.library-list li { display: flex; align-items: center; gap: 24px; padding: 22px 4px; border-top: 1px solid #edf1ed; }
+.library-info { flex: 1; min-width: 0; }
+.library-meta { font-size: 12px; color: #647b6e; flex-wrap: wrap; gap: 7px 12px; }
+.library-meta strong { color: #406651; }
+.library-meta span { border-radius: 6px; padding: 4px 9px; background: #eef3fb; color: #3e6188; }
+.library-list li:is(:not([data-status]), [data-status="completed"]) .library-meta span { background: #edf6ef; color: #326b4c; }
+.library-list li:is([data-status="cancelled"], [data-status="awaiting_integration"]) .library-meta span { color: #58675f; background: #f2f4f2; }
+.library-list li[data-status="failed"] .library-meta span { color: #a04136; background: #fcf0ee; }
+.library-list li[data-status="failed"] .library-message { color: #984938; }
+.library-info h2 { font-size: 16px; line-height: 1.6; margin: 9px 0 0; overflow-wrap: anywhere; }
+.library-info h2 button { padding: 0; overflow-wrap: anywhere; }
+.library-info h2 button:hover { color: #307353; text-decoration: underline; text-underline-offset: 4px; }
+.library-info p { margin: 6px 0 0; font-size: 13px; color: #66786f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.library-info p[title] { font-size: 12px; }
+.library-info p.library-message { line-height: 1.65; white-space: normal; overflow-wrap: anywhere; }
+.library-actions { flex-wrap: wrap; }
+.library-actions button { padding: 9px 12px; }
+.library-actions .note-delete { border-color: transparent; }
+.app-shell.note-open {
+  display: grid; height: 100vh; height: 100dvh; min-height: 0; overflow: hidden;
+  grid-template-rows: minmax(0, 1fr);
+}
+.note-open .sidebar { min-height: 0; overflow-y: auto; }
+.note-open .main { min-height: 0; }
+.note-open .content { max-width: none; height: 100%; padding: 0; }
+.note-workspace { height: 100%; display: flex; flex-direction: column; overflow: hidden; background: #fff; color: #263d33; }
+.note-scroll { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; overscroll-behavior: contain; }
+.note-toolbar {
+  flex: none; min-height: 70px; padding: 12px clamp(16px, 3vw, 56px);
+  background: #fffffffa; border-bottom: 1px solid #e6ede6;
+}
+.note-toolbar .note-back { display: inline-flex; align-items: center; gap: 8px; color: #325c49; font-size: 14px; }
+.note-toolbar [role=status] { font-size: 12px; color: #697c70; }
+.note-tools { margin-left: auto; }
+.note-sheet.editing { max-width: 848px; padding: clamp(32px, 6vh, 76px) 24px 14vh; margin: auto; }
+.note-sheet .note-editor { padding: 0; border: none; }
+.note-sheet .note-editor input { font-size: 19px; font-weight: 600; }
+.note-sheet .note-editor textarea { min-height: max(300px, 49vh); line-height: 1.85; font-size: 16px; }
+.note-sheet .note-delete { margin-top: 20px; }
+@media (max-width: 1100px) {
+  .library-filters { width: 100%; }
+  .library-toolbar input { flex: 1; }
+  .library-list li { flex-direction: column; align-items: stretch; gap: 16px; }
+  .library-actions { justify-content: end; }
+}
+@media (max-width: 680px) {
+  .app-shell.note-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .library { padding: 0 14px; }
+  .library-filters { gap: 3px; justify-content: space-between; }
+  .library-filters button { padding: 8px 6px; font-size: 12px; }
+  .library-filters span { margin-left: 0; }
+  .library-actions, .note-tools { gap: 6px; }
+  .library-actions button, .note-tools button { padding: 8px; font-size: 12px; }
+  .note-toolbar { gap: 6px; min-height: 58px; }
+  .note-tools button span, .note-toolbar .note-back span { display: none; }
+  .note-sheet.editing { padding-inline: 18px; }
+}

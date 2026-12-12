@@ -1,0 +1,219 @@
+"""Offline audio processing and ASR protocol tests, using a generated DASH-like track."""
+
+import asyncio
+import base64
+from functools import partial
+import json
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock
+
+import httpx
+import imageio_ffmpeg
+import pytest
+
+from app import speech
+
+
+URL = "https://upos-sz-mirrorhw.bilivideo.com/audio.m4s?signature=private-signature"
+KEY = "fake-api-key"
+
+
+@pytest.fixture(scope="module")
+def audio():
+    command = [
+        imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=440:duration=5", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov",
+        "-f", "mp4", "pipe:1",
+    ]
+    return subprocess.check_output(command, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.fixture(autouse=True)
+def cleanup(monkeypatch, tmp_path):
+    monkeypatch.setattr(speech, "TemporaryDirectory", partial(TemporaryDirectory, dir=tmp_path))
+    yield
+    assert not list(tmp_path.iterdir())
+
+
+def result(text, reason="stop"):
+    return httpx.Response(200, json={"choices": [{"finish_reason": reason, "message": {"content": text}}]})
+
+
+def mock_service(monkeypatch, *responses):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        response = responses[len(calls) - 1]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def transport(*, trust_env):
+        assert not trust_env
+        return httpx.MockTransport(respond)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+    return calls
+
+
+async def transcribe(url=URL, progress=None):
+    async def report(current, total):
+        if progress is not None:
+            progress.append((current, total))
+
+    return await speech.transcribe(url, api_key=KEY, on_progress=report)
+
+
+def test_transcode_and_submit_segments(monkeypatch, audio, caplog):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), result(" 开头 "), result(" "), result("结尾"))
+    progress = []
+    with caplog.at_level("INFO"):
+        assert asyncio.run(transcribe(progress=progress)) == "[00:00:00] 开头\n[00:00:04] 结尾"
+    assert progress == [(1, 3), (2, 3), (3, 3)]
+    assert KEY not in caplog.text and "private-signature" not in caplog.text
+    download, *requests = calls
+    assert download.method == "GET" and str(download.url) == URL
+    assert download.headers["referer"] == "https://www.bilibili.com/"
+    assert "authorization" not in download.headers and "cookie" not in download.headers
+    assert len(requests) == 3
+    for request in requests:
+        assert request.method == "POST" and str(request.url) == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer " + KEY
+        assert "referer" not in request.headers and b"private-signature" not in request.content
+        payload = json.loads(request.content)
+        assert payload["model"] == "qwen3-asr-flash" and payload["stream"] is False
+        [message] = payload["messages"]
+        [item] = message["content"]
+        assert message["role"] == "user" and item["type"] == "input_audio"
+        prefix, data = item["input_audio"]["data"].split(",", 1)
+        assert prefix == "data:audio/mpeg;base64" and len(data) < 10_000_000
+        assert base64.b64decode(data, validate=True).startswith(b"ID3")
+
+
+@pytest.mark.parametrize("url", [
+    "https://127.0.0.1/audio", "http://a.bilivideo.com/audio", "https://a.bilivideo.com.other.test/",
+    "https://user:pass@a.bilivideo.com/", "https://a.bilivideo.com:444/audio",
+])
+def test_unsafe_audio_url_is_never_fetched(monkeypatch, url):
+    calls = mock_service(monkeypatch)
+    with pytest.raises(speech.SpeechError, match="地址"):
+        asyncio.run(transcribe(url))
+    assert not calls
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (httpx.Response(302, headers={"location": "https://example.org/"}), "下载"),
+    (httpx.Response(206, content=b"partial"), "下载"),
+    (httpx.Response(200, content=b""), "音轨"),
+    (httpx.Response(200, content=b"not MP4"), "音轨"),
+    (httpx.Response(200, headers={"content-length": "999999999"}), "超过"),
+    (httpx.ReadTimeout("private-signature"), "超时"),
+])
+def test_invalid_download_stops_before_asr(monkeypatch, response, message):
+    calls = mock_service(monkeypatch, response)
+    with pytest.raises(speech.SpeechError, match=message) as exc:
+        asyncio.run(transcribe())
+    assert len(calls) == 1 and "private-signature" not in str(exc.value)
+
+
+def test_stream_limit_without_content_length(monkeypatch):
+    class AudioStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"a" * 131072
+            yield b"b" * 131072
+            pytest.fail("Reading continued after exceeding the download limit")
+
+    monkeypatch.setattr(speech, "_MAX_DOWNLOAD", 150000)
+    response = httpx.Response(200, stream=AudioStream())
+    mock_service(monkeypatch, response)
+    with pytest.raises(speech.SpeechError, match="超过"):
+        asyncio.run(transcribe())
+    assert response.is_closed
+
+
+def test_reject_long_audio_before_charging(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    monkeypatch.setattr(speech, "_MAX_SECONDS", 4)
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio))
+    with pytest.raises(speech.SpeechError, match="2 小时"):
+        asyncio.run(transcribe())
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (httpx.Response(403, content=KEY), "鉴权"),
+    (httpx.Response(429, content=KEY), "受限"),
+    (httpx.Response(503, content=KEY), "失败"),
+    (httpx.ReadTimeout(KEY), "超时"),
+    (httpx.Response(200, content=KEY), "完整"),
+    (httpx.Response(200, content=b"a" * 524289), "完整"),
+    (result(KEY, "length"), "完整"),
+    (result("  "), "有效语音"),
+])
+def test_asr_errors_do_not_leak_or_retry(monkeypatch, audio, response, message):
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
+    with pytest.raises(speech.SpeechError, match=message) as exc:
+        asyncio.run(transcribe())
+    assert len(calls) == 2 and KEY not in str(exc.value)
+
+
+@pytest.mark.parametrize("suffix", ["末", "末尾"])
+def test_long_transcript_limit_counts_all_segments_and_timestamps(monkeypatch, audio, suffix):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    first = "字" * 120_000
+    second = "文" * (120_000 - len("[00:00:00] \n[00:00:02] \n[00:00:04] 末"))
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), result(first), result(second), result(suffix))
+    if suffix == "末":
+        assert asyncio.run(transcribe()) == f"[00:00:00] {first}\n[00:00:02] {second}\n[00:00:04] 末"
+    else:
+        with pytest.raises(speech.SpeechError, match="240,000"):
+            asyncio.run(transcribe())
+    assert len(calls) == 4
+
+
+def test_cancel_terminates_ffmpeg(monkeypatch, audio):
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio))
+    started = asyncio.Event()
+    process = MagicMock()
+    process.__enter__.return_value = process
+    process.poll.side_effect = started.set
+    monkeypatch.setattr(subprocess, "Popen", MagicMock(return_value=process))
+
+    async def cancel():
+        task = asyncio.create_task(transcribe())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+    process.kill.assert_called_once()
+    process.__exit__.assert_called_once()
+    assert len(calls) == 1
+
+
+def test_cancel_asr_closes_response_and_skips_remaining_segments(monkeypatch, audio):
+    started = asyncio.Event()
+
+    class Pending(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started.set()
+            await asyncio.Future()
+            yield b""
+
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    response = httpx.Response(200, stream=Pending())
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
+
+    async def cancel():
+        task = asyncio.create_task(transcribe())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel())
+    assert response.is_closed and len(calls) == 2

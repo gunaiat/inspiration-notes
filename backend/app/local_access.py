@@ -3,7 +3,26 @@
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, status
+from fastapi import HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+
+
+class PrivateInputRoute(APIRoute):
+    """Do not echo rejected private inputs such as video URLs and prompts."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                result = await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "请检查账号、输入内容和生成参数。") from None
+            result.headers["Cache-Control"] = "no-store"
+            return result
+
+        return handle
 
 
 def _is_local_host(host: str | None) -> bool:

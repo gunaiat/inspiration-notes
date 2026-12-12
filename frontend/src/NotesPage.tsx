@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react'
-import { notesApi } from './notesApi'
-import type { Note, NoteInput } from './notesApi'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { notesApi, type Note, type NoteInput } from './notesApi'
+import { isRunning, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
+import NoteWorkspace from './NoteWorkspace'
+import './library.css'
 
-type Draft = { id: string | null; updatedAt: string | null; title: string; content: string; original: NoteInput }
-const blankDraft = (): Draft => ({ id: null, updatedAt: null, title: '', content: '', original: { title: '', content: '' } })
-const draftFrom = (note: Note): Draft => ({ id: note.id, updatedAt: note.updated_at, title: note.title, content: note.content, original: { title: note.title, content: note.content } })
-const isDirty = (draft: Draft | null) => !!draft && (draft.title !== draft.original.title || draft.content !== draft.original.content)
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
 
 function formatDate(value: string) {
@@ -13,26 +12,78 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChange: (dirty: boolean, busy: boolean) => void; accountEmail: string }) {
+interface NotesPageProps {
+  onBlockChange: (dirty: boolean, busy: boolean) => void
+  accountEmail: string
+  opened?: Note | NoteInput
+  setOpened: (note?: Note | NoteInput) => void
+  initialNoteId?: string
+  history?: boolean
+  onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
+}
+
+const filters = { all: '全部', notes: '笔记', tasks: '任务记录', active: '进行中' } as const
+
+export default function NotesPage({ onBlockChange, accountEmail, opened, setOpened, initialNoteId, history, onGenerate }: NotesPageProps) {
+  const requested = useRef(initialNoteId)
+  const returnScroll = useRef(0)
   const [notes, setNotes] = useState<Note[]>([])
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [filter, setFilter] = useState<LibraryFilter>(history ? 'tasks' : 'all')
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loadVersion, setLoadVersion] = useState(0)
   const [legacyCount, setLegacyCount] = useState<number | null>(null)
   const [legacyError, setLegacyError] = useState('')
-  const dirty = isDirty(draft)
+  const entries = useMemo(() => buildLibrary(notes, tasks), [notes, tasks])
+  const visible = useMemo(() => filterLibrary(entries, filter, query), [entries, filter, query])
+  const counts = { all: entries.length, notes: notes.length, tasks: tasks.length, active: tasks.filter(isRunning).length }
+
+  useEffect(() => {
+    // Pause list requests while editing or mutating. Refresh on return, including changes in other tabs.
+    if (busy || opened) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number | undefined
+    let linked: Set<string> | undefined
+    async function load() {
+      const failures: string[] = []
+      const jobs = await tasksApi.list(accountEmail, signal).catch((err: unknown) => {
+        failures.push(message(err))
+        return null
+      })
+      if (signal.aborted) return
+      // Poll only task metadata until a task produces a new note.
+      if (!linked || jobs?.some(({ note_id }) => note_id && !linked?.has(note_id))) {
+        try {
+          const items = await notesApi.list(accountEmail, signal)
+          if (signal.aborted) return
+          linked = new Set(items.map((item) => item.id))
+          setNotes(items)
+          if (requested.current) {
+            const note = items.find((item) => item.id === requested.current)
+            requested.current = undefined
+            if (note) setOpened(note)
+            else setError('这篇笔记已被删除。')
+          }
+        } catch (err) { failures.push(message(err)) }
+      }
+      if (signal.aborted) return
+      if (jobs) setTasks(jobs)
+      setLoadError(failures.join(' '))
+      setLoading(false)
+      if (jobs?.some(isRunning)) timer = window.setTimeout(load, 2500)
+    }
+    void load()
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [accountEmail, busy, opened, loadVersion, setOpened])
 
   useEffect(() => {
     const controller = new AbortController()
-    setLoading(true)
-    setError('')
-    notesApi.list(accountEmail, controller.signal)
-      .then(setNotes)
-      .catch((err: unknown) => { if (!controller.signal.aborted) setError(message(err)) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     notesApi.legacyCount(accountEmail, controller.signal)
       .then((result) => { setLegacyCount(result.count); setLegacyError('') })
       .catch((err: unknown) => { if (!controller.signal.aborted) { setLegacyCount(null); setLegacyError(message(err)) } })
@@ -40,62 +91,36 @@ export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChan
   }, [accountEmail, loadVersion])
 
   useEffect(() => {
-    onBlockChange(dirty, busy)
+    if (opened) return
+    onBlockChange(false, busy)
     return () => onBlockChange(false, false)
-  }, [dirty, busy, onBlockChange])
+  }, [busy, opened, onBlockChange])
 
-  useEffect(() => {
-    if (!dirty && !busy) return
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty, busy])
-
-  const switchDraft = (next: Draft) => {
-    if (busy || (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) return
+  function refresh() {
+    setLoading(true)
     setError('')
     setNotice('')
-    setDraft(next)
+    setLoadVersion((n) => n + 1)
   }
 
-  const save = async () => {
-    if (!draft || busy) return
-    const title = draft.title.trim()
-    if (!title) { setError('请输入笔记标题。'); return }
+  async function changeTask(task: Task) {
+    const cancel = isRunning(task)
+    if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。' : '确定删除这条任务记录吗？已生成的笔记会保留。')) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const input = { title, content: draft.content }
-      if (draft.id && !draft.updatedAt) throw new Error('无法确认笔记版本，请复制内容后刷新页面。')
-      const saved = draft.id ? await notesApi.update(accountEmail, draft.id, input, draft.updatedAt!) : await notesApi.create(accountEmail, input)
-      setNotes((current) => [saved, ...current.filter((item) => item.id !== saved.id)])
-      setDraft(draftFrom(saved))
-      setNotice('笔记已保存。')
-    } catch (err) {
-      setError(message(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const remove = async () => {
-    if (!draft?.id || busy) return
-    if (!window.confirm(dirty ? '确定删除这篇笔记吗？未保存的修改也会丢失。' : '确定删除这篇笔记吗？此操作无法撤销。')) return
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      if (!draft.updatedAt) throw new Error('无法确认笔记版本，请复制内容后刷新页面。')
-      await notesApi.remove(accountEmail, draft.id, draft.updatedAt)
-      setNotes((current) => current.filter((item) => item.id !== draft.id))
-      setDraft(null)
-      setNotice('笔记已删除。')
-    } catch (err) {
-      setError(message(err))
-    } finally {
-      setBusy(false)
-    }
+      if (cancel) {
+        const updated = await tasksApi.cancel(accountEmail, task.id)
+        setTasks((items) => items.map((item) => item.id === updated.id ? updated : item))
+        setNotice('任务' + taskStatusNames[updated.status] + '。')
+      } else {
+        await tasksApi.remove(accountEmail, task.id)
+        setTasks((items) => items.filter((item) => item.id !== task.id))
+        setNotice('任务记录已删除。')
+      }
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
   }
 
   const importLegacy = async () => {
@@ -113,50 +138,104 @@ export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChan
     } finally { setBusy(false) }
   }
 
-  const exportMarkdown = () => {
-    if (!draft) return
-    const filename = draft.title.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 100) || '未命名笔记'
-    const url = URL.createObjectURL(new Blob([draft.content], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${filename}.md`
-    link.click()
-    URL.revokeObjectURL(url)
+  useLayoutEffect(() => {
+    if (!opened) window.scrollTo(0, returnScroll.current)
+  }, [opened])
+
+  function open(note: Note | NoteInput) {
+    setNotice('')
+    setError('')
+    returnScroll.current = window.scrollY
+    setOpened(note)
   }
 
-  return (
-    <>
-      <div className="heading-row">
-        <div><p className="eyebrow">YOUR LIBRARY <span>✳</span></p><h1>我的笔记</h1><p className="subtitle">记录、整理，随时找回你的想法。</p></div>
-        <button className="note-primary" disabled={busy || loading || !!error && !draft} onClick={() => switchDraft(blankDraft())}>＋ 新建笔记</button>
+  async function regenerate(task: Task) {
+    if (!task.note_id) return onGenerate(task.url, task.template_id)
+    setBusy(true)
+    setError('')
+    try {
+      const source = await notesApi.source(accountEmail, task.note_id)
+      onGenerate(task.url, task.template_id, source?.transcript && source.url === task.url ? task.note_id : undefined)
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
+
+  if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    onGenerate={onGenerate}
+    onClose={() => setOpened()}
+    onSaved={(note) => {
+      setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
+      if (!('id' in opened)) { setFilter('all'); setQuery('') }
+    }}
+    onDeleted={(id) => {
+      setNotes((items) => items.filter((item) => item.id !== id))
+      setOpened()
+      setNotice('笔记已删除。')
+    }} />
+
+  const disabled = busy || loading
+  return <>
+    <div className="heading-row library-heading">
+      <div>
+        <p className="eyebrow">YOUR LIBRARY <span>✳</span></p>
+        <h1>我的笔记</h1>
+        <p className="subtitle">查看笔记、跟踪生成进度，或用同一视频重新生成。</p>
       </div>
-      <p className="note-local-info">当前账号：{accountEmail}。笔记保存在本机。</p>
-      {legacyCount !== null && legacyCount > 0 && <div className="legacy-banner"><span>发现 {legacyCount} 篇旧版本本地笔记，尚未分配给账号。</span><button className="note-secondary" disabled={busy || loading} onClick={importLegacy}>导入到当前账号</button></div>}
-      {legacyError && <div className="note-message note-error" role="alert">无法检查旧版笔记：{legacyError}<button onClick={() => setLoadVersion((n) => n + 1)}>重试</button></div>}
-      {error && <div className="note-message note-error" role="alert">{error}{!draft && <button onClick={() => setLoadVersion((n) => n + 1)}>重试</button>}</div>}
-      {notice && <p className="note-message note-success" role="status">{notice}</p>}
-      <div className="notes-layout">
-        <section className="notes-list-panel" aria-label="笔记列表">
-          <div className="notes-list-heading"><h2>全部笔记</h2><span>{loading ? '加载中' : `${notes.length} 篇`}</span></div>
-          {loading ? <p className="notes-empty">正在加载笔记…</p> : notes.length === 0 ? <p className="notes-empty">还没有笔记，点击右上角开始记录。</p> : (
-            <ul className="notes-list">{notes.map((note) => (
-              <li key={note.id}><button className={draft?.id === note.id ? 'note-list-item selected' : 'note-list-item'} disabled={busy} onClick={() => { if (draft?.id !== note.id) switchDraft(draftFrom(note)) }}>
-                <strong>{note.title}</strong><span>{note.content.trim().slice(0, 48) || '空白笔记'}</span><time dateTime={note.updated_at}>{formatDate(note.updated_at)}</time>
-              </button></li>
-            ))}</ul>
-          )}
-        </section>
-        <section className="note-editor" aria-label="笔记编辑器">
-          {draft ? <>
-            <div className="note-editor-heading"><div><p className="eyebrow">{draft.id ? 'EDIT NOTE' : 'NEW NOTE'}</p><h2>{draft.id ? '编辑笔记' : '新建笔记'}</h2></div><span className="note-save-state">{busy ? '处理中…' : dirty ? '未保存' : draft.id ? '已保存' : '新笔记'}</span></div>
-            <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
-            <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字" onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setNotice('') }} />
-            <label htmlFor="note-content">正文 <span>支持 Markdown · {draft.content.length.toLocaleString('zh-CN')} / 1,000,000</span></label>
-            <textarea id="note-content" value={draft.content} maxLength={1000000} disabled={busy} placeholder="从一个想法开始…" onChange={(event) => { setDraft({ ...draft, content: event.target.value }); setNotice('') }} />
-            <div className="note-editor-actions"><div><button className="note-primary" disabled={busy} onClick={save}>{busy ? '处理中…' : '保存笔记'}</button><button className="note-secondary" disabled={busy} onClick={exportMarkdown}>导出 Markdown</button></div>{draft.id && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}</div>
-          </> : <div className="note-editor-empty"><div className="empty-icon">✳</div><h2>让想法有处安放</h2><p>选择一篇笔记，或新建一篇开始记录。</p></div>}
-        </section>
+      <div>
+        <button className="note-secondary" disabled={disabled} onClick={() => open({ title: '', content: '' })}>＋ 新建笔记</button>
+        <button className="note-primary" disabled={busy} onClick={() => onGenerate('')}>新建视频笔记</button>
       </div>
-    </>
-  )
+    </div>
+    {!!legacyCount && <div className="legacy-banner"><span>发现 {legacyCount} 篇旧版本本地笔记，尚未分配给账号。</span>
+      <button className="note-secondary" disabled={disabled} onClick={importLegacy}>导入到当前账号</button></div>}
+    {(loadError || legacyError || error) && <div className="note-message note-error" role="alert">{loadError || legacyError || error}
+      <button disabled={disabled} onClick={refresh}>重试</button></div>}
+    {notice && <p className="note-message note-success" role="status">{notice}</p>}
+    <section className="library" aria-label="笔记与任务">
+      <div className="library-toolbar">
+        <div className="library-filters" role="group" aria-label="筛选笔记与任务">
+          {(Object.keys(filters) as LibraryFilter[]).map((key) => <button key={key}
+            aria-pressed={filter === key} onClick={() => setFilter(key)}>
+            {filters[key]} <span>{counts[key]}</span>
+          </button>)}
+        </div>
+        <input type="search" aria-label="搜索笔记与任务" placeholder="搜索标题、正文或视频链接"
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+        <button className="text-button" disabled={disabled} onClick={refresh}>刷新列表</button>
+      </div>
+      {counts.active > 0 && !loadError && <p className="library-progress" role="status">正在自动刷新生成进度</p>}
+      {loading ? <p className="notes-empty" role="status">正在加载…</p>
+        : !visible.length && !loadError && <p className="notes-empty">
+          {query.trim() ? '未找到匹配的笔记或任务。' : filter === 'active' ? '暂无进行中的任务。'
+            : filter === 'tasks' ? '还没有任务记录。' : '还没有笔记，试试新建笔记或从视频生成。'}
+        </p>}
+      <ul className="library-list">
+        {visible.map(({ id, note, task, time, title }) => {
+          const running = task && isRunning(task)
+          return <li key={id} data-status={task?.status}>
+            <div className="library-info">
+              <div className="library-meta">
+                <span>{task ? taskStatusNames[task.status] : '笔记'}</span>
+                {task?.note_type && <strong>{task.note_type}</strong>}
+                <time dateTime={time}>{formatDate(time)}</time>
+              </div>
+              <h2>{note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}</h2>
+              {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}
+              {task?.title && <p title={task.url}>{task.url}</p>}
+            </div>
+            <div className="library-actions">
+              {note && <button className="note-primary" disabled={disabled} onClick={() => open(note)}>打开笔记</button>}
+              {task && <>
+                {!running && <button className={note ? 'note-secondary' : 'note-primary'} disabled={disabled}
+                  onClick={() => regenerate(task)}>
+                  {task.status === 'awaiting_integration' ? '选择笔记类型' : '重新生成'}
+                </button>}
+                <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>{running ? '取消任务' : '删除记录'}</button>
+              </>}
+            </div>
+          </li>
+        })}
+      </ul>
+    </section>
+  </>
 }
