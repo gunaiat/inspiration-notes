@@ -6,7 +6,7 @@ import VideoWorkspace from './VideoWorkspace'
 import TemplatesPage from './TemplatesPage'
 import FilesPage from './FilesPage'
 import TranscriptImport from './TranscriptImport'
-import type { NoteInput } from './notesApi'
+import type { Note, NoteInput } from './notesApi'
 import LoginPage, { AdminAccessDenied } from './LoginPage'
 import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
@@ -37,7 +37,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 
 interface View {
   page: Page
-  initialDraft?: NoteInput
+  opened?: Note | NoteInput
   noteId?: string
   history?: boolean
   videoUrl?: string
@@ -45,10 +45,13 @@ interface View {
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, initialDraft, noteId, history, videoUrl, templateId }, setView] = useState<View>(() => ({
+  const [{ page, opened, noteId, history, videoUrl, templateId }, setView] = useState<View>(() => ({
     page: new URLSearchParams(window.location.search).get('page') === 'models' ? 'models' : 'overview',
   }))
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
+  const setOpened = useCallback((note?: Note | NoteInput) => {
+    setView((view) => view.page === 'notes' ? { ...view, opened: note, noteId: undefined } : view)
+  }, [])
   const startVideo = (url: string, type?: string) => setView({ page: 'overview', videoUrl: url, templateId: type })
   const [importSource, setImportSource] = useState<{ url?: string; file?: File } | null>(null)
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
@@ -57,10 +60,10 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
   const onBlockChange = useCallback((dirty: boolean, busy: boolean) => setNoteBlock({ dirty, busy }), [])
   const openDraft = (draft: NoteInput) => {
     setImportSource(null)
-    setView({ page: 'notes', initialDraft: draft })
+    setView({ page: 'notes', opened: draft })
   }
   const navigate = (next: Page) => {
-    if (next === page) return
+    if (next === page && !opened) return
     if (noteBlock.busy) return
     if (noteBlock.dirty && !window.confirm('当前页面有未保存的修改，确定放弃吗？')) return
     setView({ page: next })
@@ -77,7 +80,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       setLogoutError(error instanceof Error ? error.message : '退出失败，请重试。')
     } finally { setLoggingOut(false) }
   }
-  return <div className="app-shell">
+  return <div className={opened ? 'app-shell note-open' : 'app-shell'}>
     <aside className="sidebar" inert={loggingOut}>
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
@@ -85,14 +88,14 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 本机存储</div></div>
     </aside>
     <main className="main">
-      <div className="topbar">
+      {!opened && <div className="topbar">
         <span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span>
         <div className="account-menu">
           <span title={session.email}>{session.email}</span>
           {session.is_admin && <a href="/admin" target="_blank" rel="noopener">管理后台</a>}
           <button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button>
         </div>
-      </div>
+      </div>}
       <div className="content" inert={loggingOut}>
         {logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}
         {page === 'overview' && <VideoWorkspace
@@ -100,11 +103,11 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
           onOpen={openNote} onHistory={() => setView({ page: 'notes', history: true })} onImport={() => setImportSource({})}
           onTemplates={(url) => setView({ page: 'templates', videoUrl: url })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
-          initialDraft={initialDraft} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
+          opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'files' && <FilesPage accountEmail={session.email} onBlockChange={onBlockChange} onImport={(file) => setImportSource({ file })} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id)} />}
-        <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>
+        {!opened && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
       </div>
     </main>
     {importSource && <TranscriptImport
