@@ -1,8 +1,9 @@
-"""Exercise the DashScope wire protocol without contacting the provider."""
+"""Exercise the shared streaming protocol without contacting any provider."""
 
 import asyncio
 from functools import partial
 import json
+import socket
 
 import httpx
 import pytest
@@ -142,12 +143,14 @@ def test_service_errors_are_sanitized_and_not_retried(monkeypatch, result, messa
     assert len(requests) == 1
 
 
-def test_closing_after_first_delta_releases_connection(monkeypatch):
+@pytest.mark.parametrize("base_url", [None, "https://provider.example.com/v1"])
+def test_closing_after_first_delta_releases_connection(monkeypatch, base_url):
     chunks = Chunks(delta("开头"), b"unread")
-    mock_service(monkeypatch, httpx.Response(200, stream=chunks))
+    mock = mock_personal if base_url else mock_service
+    mock(monkeypatch, httpx.Response(200, stream=chunks))
 
     async def cancel():
-        stream = bailian.stream(api_key=KEY, **SOURCE)
+        stream = bailian.stream(api_key=KEY, base_url=base_url, **SOURCE)
         assert await anext(stream) == {"type": "delta", "text": "开头"}
         assert not chunks.closed
         await stream.aclose()
@@ -156,7 +159,8 @@ def test_closing_after_first_delta_releases_connection(monkeypatch):
     asyncio.run(cancel())
 
 
-def test_cancel_during_read_propagates_and_closes_response(monkeypatch):
+@pytest.mark.parametrize("base_url", [None, "https://provider.example.com/v1"])
+def test_cancel_during_read_propagates_and_closes_response(monkeypatch, base_url):
     waiting = asyncio.Event()
 
     class Pending(Chunks):
@@ -166,10 +170,11 @@ def test_cancel_during_read_propagates_and_closes_response(monkeypatch):
             await asyncio.Future()
 
     chunks = Pending()
-    mock_service(monkeypatch, httpx.Response(200, stream=chunks))
+    mock = mock_personal if base_url else mock_service
+    mock(monkeypatch, httpx.Response(200, stream=chunks))
 
     async def cancel():
-        task = asyncio.create_task(collect())
+        task = asyncio.create_task(collect(base_url=base_url))
         await asyncio.wait_for(waiting.wait(), timeout=2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -177,3 +182,94 @@ def test_cancel_during_read_propagates_and_closes_response(monkeypatch):
         assert chunks.closed
 
     asyncio.run(cancel())
+
+
+def mock_personal(monkeypatch, response, ip="1.1.1.1"):
+    requests = []
+
+    def resolve(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    def respond(request):
+        requests.append(request)
+        return response
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **options: httpx.MockTransport(respond))
+    return requests
+
+
+def test_deepseek_stop_chunk_usage_and_reasoning(monkeypatch):
+    chunks = Chunks(
+        b": keep-alive\n\n",
+        data(choices=[{"delta": {"reasoning_content": "隐藏", "content": None}}], usage=None),
+        delta("# 笔记"),
+        data(choices=[{"delta": {"content": ""}, "finish_reason": "stop"}], usage=USAGE),
+        DONE,
+    )
+    requests = mock_personal(monkeypatch, httpx.Response(200, stream=chunks))
+    assert asyncio.run(collect(base_url="https://api.deepseek.com", model="deepseek-flash")) == [
+        {"type": "delta", "text": "# 笔记"}, {"type": "done", "usage": USAGE},
+    ]
+    assert chunks.closed
+    [request] = requests
+    assert request.method == "POST" and str(request.url) == "https://1.1.1.1/chat/completions"
+    assert request.headers["Host"] == request.extensions["sni_hostname"] == "api.deepseek.com"
+    assert request.headers["Authorization"] == "Bearer " + KEY
+    assert KEY.encode() not in request.content
+    payload = json.loads(request.content)
+    assert payload["model"] == "deepseek-flash" and payload["thinking"] == {"type": "disabled"}
+    assert "enable_thinking" not in payload
+    assert payload["stream"] and payload["stream_options"] == {"include_usage": True}
+    assert json.loads(payload["messages"][1]["content"]) == SOURCE
+
+
+def test_custom_endpoint_filters_split_thoughts_and_uses_common_fields(monkeypatch):
+    chunks = Chunks(
+        delta("<thi"), delta("nk>hidden"), delta("</th"), delta("ink># 课程"),
+        delta("\n原文 < 100"), delta("", "stop"), data(choices=[], usage=USAGE), DONE,
+    )
+    requests = mock_personal(monkeypatch, httpx.Response(200, stream=chunks))
+    events = asyncio.run(collect(base_url="https://provider.example.com/v1/", model="vendor/id:tag"))
+    assert events == [
+        {"type": "delta", "text": "# 课程"},
+        {"type": "delta", "text": "\n原文 < 100"},
+        {"type": "done", "usage": USAGE},
+    ]
+    assert chunks.closed
+    [request] = requests
+    assert request.url.path == "/v1/chat/completions"
+    payload = json.loads(request.content)
+    assert payload["model"] == "vendor/id:tag"
+    assert "enable_thinking" not in payload and "thinking" not in payload
+
+
+@pytest.mark.parametrize(("status", "body", "message"), [
+    (302, KEY.encode(), "重定向"),
+    (401, KEY.encode(), "鉴权"),
+    (200, data(error={"message": KEY}), "生成失败"),
+    (200, delta("<think>hidden", "stop") + DONE, "不完整"),
+    (200, delta(KEY[:4]) + delta(KEY[4:], "stop") + DONE, "格式异常"),
+    (200, delta("开头"), "不完整"),
+])
+def test_personal_failure_never_exposes_service_or_key(monkeypatch, status, body, message):
+    chunks = Chunks(body)
+    requests = mock_personal(monkeypatch, httpx.Response(status, stream=chunks))
+    events = []
+
+    async def read():
+        async for event in bailian.stream(api_key=KEY, base_url="https://api.deepseek.com", **SOURCE):
+            events.append(event)
+
+    with pytest.raises(bailian.GenerationError, match=message) as exc:
+        asyncio.run(read())
+    assert KEY[:4] not in str(events) and KEY[4:] not in str(events)
+    assert "百炼" not in str(exc.value) and KEY not in str(exc.value)
+    assert len(requests) == 1 and chunks.closed
+
+
+def test_generation_rechecks_dns_before_sending_material(monkeypatch):
+    requests = mock_personal(monkeypatch, httpx.Response(200), ip="10.0.0.1")
+    with pytest.raises(bailian.GenerationError, match="公网"):
+        asyncio.run(collect(base_url="https://provider.example.com/v1"))
+    assert not requests

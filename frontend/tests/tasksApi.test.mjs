@@ -46,7 +46,7 @@ test('submit only the video job fields, then fetch, cancel and remove by encoded
   const requests = mockFetch(t, Response.json(task, { status: 202 }), Response.json(progress),
     Response.json(stopped), new Response(null, { status: 204 }))
   const { signal } = new AbortController()
-  assert.deepEqual(await tasksApi.generate(account, { ...input, text: 'private' }), task)
+  assert.deepEqual(await tasksApi.generate(account, { ...input, text: 'private' }, 2), task)
   assert.deepEqual(await tasksApi.get(account, task.id, signal), progress)
   assert.deepEqual(await tasksApi.cancel(account, task.id), stopped)
   await tasksApi.remove(account, task.id)
@@ -57,9 +57,15 @@ test('submit only the video job fields, then fetch, cancel and remove by encoded
     ['DELETE', '/api/tasks/a%2Fb'],
   ])
   assert.equal(requests[0].headers.get('Content-Type'), 'application/json')
+  assert.equal(requests[0].headers.get('X-Expected-Model-Version'), '2')
   assert.deepEqual(JSON.parse(requests[0].body), input)
   assert.equal(requests[1].signal, signal)
   assert.ok(requests.slice(1).every((request) => !request.body))
+})
+
+test('video jobs distinguish changed model settings from other conflicts', async (t) => {
+  mockFetch(t, Response.json({ detail: 'Model changed' }, { status: 409 }))
+  await assert.rejects(tasksApi.generate(account, input, 1), /模型设置已在其他页面变更/)
 })
 
 test('job errors distinguish account conflicts, active jobs and quota without exposing submitted content', async (t) => {

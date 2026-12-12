@@ -3,13 +3,14 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager, closing
 import re
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app import ai_usage, bailian, bilibili, notes, settings, speech, tasks, timestamps
+from app import ai_usage, bailian, bilibili, notes, settings, speech, tasks, timestamps, user_models
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
@@ -57,10 +58,11 @@ async def lifespan(_: FastAPI):
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-def _enqueue(owner: str, payload: VideoInput) -> tasks.Task:
-    key, _ = settings.ai_configuration()
-    if not key:
-        raise HTTPException(503, "请先配置百炼。")
+def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task, user_models.ModelConfig]:
+    # Freeze the destination when the user submits. Keep credentials out of the persisted task.
+    config = user_models.configuration(owner, expected_version=version)
+    if not config.api_key:
+        raise HTTPException(503, "请先在模型设置中配置生成模型。")
     usage = ai_usage.for_account(owner)
     if usage["call_limit"] is not None and usage["calls"] >= usage["call_limit"]:
         raise HTTPException(429, "已达到 AI 调用上限。")
@@ -73,13 +75,13 @@ def _enqueue(owner: str, payload: VideoInput) -> tasks.Task:
         if db.execute(
             "SELECT 1 FROM tasks WHERE owner_id=? AND status IN (?,?,?)", (owner, *tasks.ACTIVE)
         ).fetchone():
-            raise HTTPException(409, "已有视频正在处理，请在任务记录中查看。")
+            raise HTTPException(409, "已有视频正在处理，请在「我的笔记」中查看。")
         db.execute(
             "INSERT INTO tasks (id,owner_id,url,status,created_at,note_type,template_id,message) "
             "VALUES (?,?,?,?,?,?,?,?)",
             (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message),
         )
-    return task
+    return task, config
 
 
 def _update(owner: str, task_id: str, state: str, message: str, video: bilibili.Video | None = None) -> bool:
@@ -117,14 +119,11 @@ def _save(owner: str, task_id: str, video: bilibili.Video, markdown: str) -> Non
         )
 
 
-async def _process(owner: str, task_id: str, payload: VideoInput) -> None:
+async def _process(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
     video = await bilibili.resolve(payload.url)
     text = video.transcript
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请开启自动转写后重试。")
-    key, model = await run_in_threadpool(settings.ai_configuration)
-    if not key:
-        raise HTTPException(503, "请先配置百炼。")
 
     async def progress(state: str, message: str) -> None:
         if not await run_in_threadpool(_update, owner, task_id, state, message, video):
@@ -141,8 +140,11 @@ async def _process(owner: str, task_id: str, payload: VideoInput) -> None:
             charged = True
 
     if not text:
+        asr_key = (await run_in_threadpool(settings.ai_configuration))[0] if config.base_url else config.api_key
+        if not asr_key:
+            raise speech.SpeechError("视频没有公开字幕，自动转写需要管理员配置百炼语音识别。")
         await progress("transcribing", "未找到公开字幕，正在提取音轨")
-        text = await speech.transcribe(video.audio_url, api_key=key, on_progress=recognize)
+        text = await speech.transcribe(video.audio_url, api_key=asr_key, on_progress=recognize)
     if not text.strip() or len(text) > 60_000:
         raise bilibili.VideoError("视频没有可用的语音内容或文字超过 60,000 字，请选择其他视频或分 P。")
 
@@ -150,7 +152,8 @@ async def _process(owner: str, task_id: str, payload: VideoInput) -> None:
     if not charged:
         await run_in_threadpool(ai_usage.start_call, owner)
     stream = bailian.stream(
-        api_key=key, model=model, text=text, template=payload.template, instructions=payload.instructions,
+        api_key=config.api_key, model=config.model, base_url=config.base_url,
+        text=text, template=payload.template, instructions=payload.instructions,
     )
     chunks = []
     async with aclosing(stream):
@@ -169,10 +172,10 @@ async def _process(owner: str, task_id: str, payload: VideoInput) -> None:
     await run_in_threadpool(_save, owner, task_id, video, markdown)
 
 
-async def _run(owner: str, task_id: str, payload: VideoInput) -> None:
+async def _run(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
     try:
         async with asyncio.timeout(3600):
-            await _process(owner, task_id, payload)
+            await _process(owner, task_id, payload, config)
         return
     except asyncio.CancelledError:
         await run_in_threadpool(_update, owner, task_id, "cancelled", "任务已停止")
@@ -180,7 +183,7 @@ async def _run(owner: str, task_id: str, payload: VideoInput) -> None:
     except (bilibili.VideoError, speech.SpeechError, bailian.GenerationError) as exc:
         message = str(exc)
     except HTTPException as exc:
-        message = {401: "账号已停用。", 429: "已达到 AI 调用上限。", 503: "请检查百炼配置。"}.get(
+        message = {401: "账号已停用。", 429: "已达到 AI 调用上限。", 503: "请检查模型配置。"}.get(
             exc.status_code, "生成服务不可用，请稍后重试。"
         )
     except TimeoutError:
@@ -191,9 +194,14 @@ async def _run(owner: str, task_id: str, payload: VideoInput) -> None:
 
 
 @router.post("/generate", status_code=202, response_model_exclude_none=True)
-async def generate(payload: VideoInput, x_expected_account: str = Header(), owner: str = Depends(require_user)) -> tasks.Task:
-    task = await run_in_threadpool(_enqueue, owner, payload)
-    job = asyncio.create_task(_run(owner, task.id, payload))
+async def generate(
+    payload: VideoInput,
+    x_expected_account: str = Header(),
+    owner: str = Depends(require_user),
+    x_expected_model_version: Annotated[int, Header(ge=0)] = 0,
+) -> tasks.Task:
+    task, config = await run_in_threadpool(_enqueue, owner, payload, x_expected_model_version)
+    job = asyncio.create_task(_run(owner, task.id, payload, config))
     _jobs[task.id] = job
     job.add_done_callback(lambda _: _jobs.pop(task.id, None))
     return task

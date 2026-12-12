@@ -54,6 +54,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const preset = videoTypes.find((type) => type.id === selection)
   const custom = templates.find((item) => item.id === selection)
   const exhausted = status?.call_limit != null && status.calls >= status.call_limit
+  const useAsr = allowAsr && !!status?.asr_configured
+  const canGenerate = status?.configured && !statusError && !exhausted
 
   useEffect(() => {
     const controller = new AbortController()
@@ -107,7 +109,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
 
   async function generate(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !canGenerate) return
     const link = extractVideoLink(url)
     if (!supportedLink(link)) {
       setError('请粘贴 B 站视频链接、b23.tv 短链接或 BV 号。')
@@ -121,8 +123,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     try {
       const created = await tasksApi.generate(account, {
         url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
-        template: preset?.prompt ?? custom!.content, instructions, allow_asr: allowAsr,
-      })
+        template: preset?.prompt ?? custom!.content, instructions, allow_asr: useAsr,
+      }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
     } catch (err) {
@@ -195,29 +197,30 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             <textarea rows={3} maxLength={2000} value={instructions} aria-label="补充要求"
               placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
           </details>
-          <label><input type="checkbox" checked={allowAsr} onChange={(event) => setAllowAsr(event.target.checked)} />
-            无公开字幕时自动转写音频</label>
+          <label><input type="checkbox" checked={useAsr} disabled={!status?.asr_configured} onChange={(event) => setAllowAsr(event.target.checked)} />
+            {status && !status.asr_configured ? '仅支持公开字幕，自动转写需管理员配置百炼' : '无公开字幕时自动转写音频'}</label>
         </div>
       </fieldset>
 
       {active ? <div className="video-progress" role="status">
         <span className="video-spinner" aria-hidden="true" /><div>
           <strong>{active.title ?? active.note_type}</strong>
-          <p>{active.message ?? taskStatusNames[active.status]}，可在任务记录中查看进度。</p>
+          <p>{active.message ?? taskStatusNames[active.status]}，可在「我的笔记」中查看进度。</p>
         </div>
         <button type="button" disabled={submitting} className="note-secondary" onClick={stop}>停止</button>
       </div> : <>
         {(statusError || status && (!status.configured || exhausted)) && <div className="video-config">
-          <span>{statusError || (!status?.configured ? '尚未配置百炼 API Key。' : '已达到账号的 AI 调用上限。')}
-            {isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。'}</span>
+          <span>{statusError || (!status?.configured ? '尚未配置生成模型。' : '已达到账号的 AI 调用上限。')}
+            {!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
+              : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。'}</span>
           <button type="button" className="text-button" onClick={() => setChecking((n) => n + 1)}>重新检查</button>
         </div>}
         <div className="video-submit">
           <div>
             <p>支持 B 站公开视频和分 P，最长 2 小时。生成后自动保存。</p>
-            <p>将{allowAsr ? '字幕或音频' : '公开字幕'}和生成要求发送给百炼，{allowAsr ? '语音转写和生成均' : '生成'}可能计费。</p>
+            {status?.configured && <p>将文字和生成要求发送至{status.personal ? status.provider_host : '百炼'}（{status.model}）。{useAsr && '无字幕时由百炼转写音频。'}服务可能计费。</p>}
           </div>
-          <button className="note-primary" type="submit" disabled={submitting || !url.trim() || (!preset && !custom)}>
+          <button className="note-primary" type="submit" disabled={submitting || !canGenerate || !url.trim() || (!preset && !custom)}>
             <Icon name="spark" size={19} />{submitting ? '正在提交…' : '生成笔记'}
           </button>
         </div>

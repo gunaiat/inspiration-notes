@@ -1,0 +1,113 @@
+.model-settings { max-width: 980px; margin: auto; }
+.model-form {
+  background: white;
+  padding: clamp(20px, 3vw, 32px);
+  border: 1px solid #e2e9e3;
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #24453205;
+  font-size: 13px;
+  color: #405a4a;
+}
+.model-heading, .model-save, .model-choice, .model-sources label, .model-clear, .model-advanced {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.model-heading, .model-save { justify-content: space-between; }
+.model-heading h2 { margin: 0; font-size: 16px; color: #263a35; }
+.model-heading .text-button { font-size: 12px; color: #406e59; }
+.model-form fieldset { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+.model-form fieldset:disabled { opacity: .7; }
+.model-form small { font-weight: 400; color: #64776c; font-size: 12px; line-height: 1.65; }
+.model-sources, .model-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.model-sources label {
+  cursor: pointer;
+  border: 1px solid #dfe8e1;
+  border-radius: 12px;
+  padding: 16px 18px;
+  color: #304d3d;
+}
+.model-sources label:hover { border-color: #a8baad; }
+.model-sources label:has(:checked) { background: #f3f8f3; border-color: #518165; box-shadow: inset 0 0 0 .5px #518165; }
+.model-sources label:has(:focus-visible) { outline: 2px solid #6c9d7d; outline-offset: 3px; }
+.model-sources input, .model-clear input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #315e4c;
+  flex: none;
+  cursor: pointer;
+}
+.model-sources strong { display: block; margin-bottom: 5px; font-size: 15px; }
+.model-system {
+  margin: 20px 0 0;
+  color: #43644f;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
+.model-system .status-dot { vertical-align: middle; margin: 0 4px 2px 0; }
+.model-system strong { margin-left: 5px; }
+.model-system.unavailable { background: #faf5e8; color: #725729; padding: 12px 15px; border-radius: 10px; }
+.model-system a { color: inherit; font-weight: 600; }
+.model-clear { cursor: pointer; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.model-fields { margin-top: 22px; align-items: start; }
+.model-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-weight: 650; }
+.model-field input, .model-field select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  height: 43px;
+  border: 1px solid #dce8de;
+  border-radius: 9px;
+  background: #fbfcfa;
+  color: #304a3c;
+  font: inherit;
+  font-weight: 400;
+}
+.model-field input:read-only { color: #61776b; background: #f4f7f3; }
+.model-field input:focus, .model-field select:focus { outline: 2px solid #8db9a0; outline-offset: 1px; }
+.model-field select { cursor: pointer; text-overflow: ellipsis; }
+.model-choice { gap: 10px; }
+.model-choice button { flex: none; min-height: 43px; }
+.model-advanced {
+  cursor: pointer;
+  color: #315e4c;
+  font-weight: 650;
+  padding: 5px 0;
+  margin: 16px 0 0;
+  gap: 7px;
+  border: 0;
+  background: none;
+}
+.model-advanced[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.model-advanced + .model-fields { margin-top: 10px; }
+.model-hint, .model-footnote, .model-save p {
+  margin: 16px 0 0;
+  color: #64776c;
+  line-height: 1.8;
+  font-size: 12px;
+}
+.model-form .note-message { margin: 18px 0 0; }
+.model-settings .note-error button, .model-save button { flex: none; }
+.model-save { padding-top: 20px; border-top: 1px solid #e9eeea; margin-top: 22px; }
+.model-save p { margin: 0; color: #48705a; }
+.model-save button { min-width: 112px; }
+@media (min-width: 681px) and (max-width: 980px), (max-width: 600px) {
+  .model-fields:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .model-sources { gap: 10px; }
+  .model-sources label { padding: 12px; gap: 9px; }
+}
+@media (max-width: 560px) {
+  .model-form { padding: 18px 14px; }
+  .model-sources { grid-template-columns: minmax(0, 1fr); }
+  .model-sources strong { font-size: 14px; margin-bottom: 2px; }
+  .model-advanced { flex-wrap: wrap; }
+  .model-save { gap: 8px; }
+  .model-save button { min-width: auto; }
+  .model-settings .note-error { flex-wrap: wrap; gap: 8px; }
+}

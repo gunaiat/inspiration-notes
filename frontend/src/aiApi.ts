@@ -6,6 +6,10 @@ export interface AiUsage {
 
 export interface AiStatus extends AiUsage {
   configured: boolean
+  personal: boolean
+  model_version: number
+  provider_host: string
+  asr_configured: boolean
   model: string
   call_limit: number | null
   calls: number
@@ -25,13 +29,14 @@ const httpErrors: Record<number, string> = {
   413: '提交的内容过长，请缩短原文或分段生成。',
   422: '原文不能为空，请检查原文、模板和补充要求的长度。',
   429: '当前账号已达到 AI 调用上限，请联系管理员调整额度。',
-  503: 'AI 服务尚未配置或无法读取配置，请联系管理员。',
+  503: 'AI 服务尚未配置或无法读取配置，请检查模型设置。',
 }
 
-async function request(account: string, path: string, signal?: AbortSignal, input?: AiInput) {
+async function request(account: string, path: string, signal?: AbortSignal, input?: AiInput, modelVersion?: number) {
   signal?.throwIfAborted()
   const headers = new Headers({ 'X-Expected-Account': account })
   if (input) headers.set('Content-Type', 'application/json')
+  if (modelVersion !== undefined) headers.set('X-Expected-Model-Version', String(modelVersion))
   let response: Response
   try {
     response = await fetch('/api/ai/' + path, {
@@ -44,7 +49,10 @@ async function request(account: string, path: string, signal?: AbortSignal, inpu
   }
   signal?.throwIfAborted()
   if (!response.ok) {
-    void response.body?.cancel().catch(() => {})
+    if (response.status === 409) {
+      const details = await response.json().catch(() => null)
+      if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
+    } else void response.body?.cancel().catch(() => {})
     throw new Error(httpErrors[response.status] ?? 'AI 服务请求失败（' + response.status + '），请稍后重试。')
   }
   return response
@@ -64,6 +72,9 @@ function isUsage(value: unknown): value is AiUsage {
 
 function isStatus(value: unknown): value is AiStatus {
   return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
+    && typeof value.personal === 'boolean' && typeof value.asr_configured === 'boolean'
+    && isCount(value.model_version)
+    && typeof value.provider_host === 'string' && (!value.personal || !!value.provider_host)
     && (value.call_limit === null || isCount(value.call_limit))
     && isCount(value.calls) && isCount(value.metered_calls) && isUsage(value)
 }
@@ -120,9 +131,9 @@ export const aiApi = {
     return data
   },
 
-  async generate(account: string, input: AiInput, onDelta: (text: string) => void, signal: AbortSignal):
+  async generate(account: string, input: AiInput, onDelta: (text: string) => void, signal: AbortSignal, modelVersion: number):
     Promise<{ model: string; usage: AiUsage | null }> {
-    const response = await request(account, 'generate', signal, input)
+    const response = await request(account, 'generate', signal, input, modelVersion)
     const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
     if (!response.body || type !== 'application/x-ndjson') {
       void response.body?.cancel().catch(() => {})

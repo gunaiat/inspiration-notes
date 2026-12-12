@@ -67,6 +67,12 @@ export default function AiNoteDialog({
   }, [accountEmail, refresh])
 
   useEffect(() => {
+    const check = () => { if (!busy) setRefresh((n) => n + 1) }
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+  }, [busy])
+
+  useEffect(() => {
     if (!busy && !result) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', warn)
@@ -100,7 +106,7 @@ export default function AiNoteDialog({
         if (controller.signal.aborted) return
         markdown += delta
         setPartial(markdown)
-      }, controller.signal)
+      }, controller.signal, status.model_version)
       if (!controller.signal.aborted) setResult({ ...response, markdown })
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '生成失败，请稍后重试。')
@@ -128,9 +134,9 @@ export default function AiNoteDialog({
       {statusError}<button onClick={() => setRefresh((n) => n + 1)}>重试</button>
     </p> : !status ? <p className="import-help" role="status">正在检查 AI 服务…</p>
       : (!status.configured || remaining === 0) && <div className="ai-setup">
-        <strong>{!status.configured ? '尚未配置阿里云百炼' : '当前账号已达到 AI 调用上限'}</strong>
-        <p>{isAdmin ? <>请前往<a href="/admin" target="_blank" rel="noopener">管理后台</a></> : '请联系管理员'}
-          {!status.configured ? '在系统设置中配置百炼 API Key。' : '在用户管理中调整调用额度。'}
+        <strong>{!status.configured ? '尚未配置生成模型' : '当前账号已达到 AI 调用上限'}</strong>
+        <p>{!status.configured ? <>请前往<a href="/?page=models" target="_blank" rel="noopener">模型设置</a>添加个人 API Key。</>
+          : isAdmin ? <>请前往<a href="/admin" target="_blank" rel="noopener">管理后台</a>调整额度。</> : '请联系管理员调整额度。'}
           也可以返回导入，直接打开原文草稿。</p>
         <button className="note-secondary" onClick={() => setRefresh((n) => n + 1)}>重新检查</button>
       </div>}
@@ -148,7 +154,7 @@ export default function AiNoteDialog({
         onChange={(event) => onInstructionsChange(event.target.value)}
         placeholder="默认生成标题、摘要、核心观点和章节目录。也可以写下你的要求，例如重点整理老师举的例子。" />
       {promptLength > instructionLimit && <p className="note-message note-error" role="alert">提示词不能超过 2,000 个字符。</p>}
-      <p className="ai-disclosure">每次生成都会将原文、所选模板和提示词发送给阿里云百炼，可能产生费用。请确认内容适合发送。</p>
+      <p className="ai-disclosure">将原文、模板和提示词发送至{status.personal ? '个人模型服务（' + status.provider_host + '）' : '阿里云百炼'}，可能产生费用。请确认内容适合发送。</p>
     </>}
 
     {error && <p role="alert" className="note-message note-error">{error}{result && ' 已保留上次完整结果。'}</p>}
