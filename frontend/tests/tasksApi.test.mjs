@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { isRunning, tasksApi } from '../build/tests/tasksApi.js'
+
+const account = 'alice@example.com'
+const input = {
+  url: 'https://www.bilibili.com/video/BV1234567890?p=2',
+  note_type: '课程笔记', template_id: 'course', template: '按知识点整理。', instructions: '保留例题', allow_asr: false,
+}
+const task = { id: 'a/b', url: input.url, status: 'resolving', created_at: '2026-12-12T08:30:00Z' }
+
+function mockFetch(t, ...responses) {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, ...options })
+    const response = responses.shift()
+    if (response instanceof Error) throw response
+    return response
+  })
+  t.after(() => {
+    for (const request of requests) {
+      assert.equal(request.headers.get('X-Expected-Account'), account)
+      assert.equal(request.credentials, 'same-origin')
+      assert.equal(request.cache, 'no-store')
+    }
+  })
+  return requests
+}
+
+test('legacy bookmarks and finished jobs do not need polling', async (t) => {
+  const states = ['awaiting_integration', 'resolving', 'transcribing', 'generating', 'completed', 'failed', 'cancelled']
+  const jobs = states.map((status) => ({ ...task, status }))
+  const requests = mockFetch(t, Response.json(jobs))
+  const { signal } = new AbortController()
+  const items = await tasksApi.list(account, signal)
+  assert.deepEqual(items, jobs)
+  assert.deepEqual(items.filter(isRunning).map((item) => item.status), ['resolving', 'transcribing', 'generating'])
+  assert.equal(requests[0].method, 'GET')
+  assert.equal(requests[0].url, '/api/tasks')
+  assert.equal(requests[0].signal, signal)
+})
+
+test('submit only the video job fields, then fetch, cancel and remove by encoded task ID', async (t) => {
+  const progress = { ...task, status: 'generating', message: '正在生成课程笔记' }
+  const stopped = { ...task, status: 'cancelled' }
+  const requests = mockFetch(t, Response.json(task, { status: 202 }), Response.json(progress),
+    Response.json(stopped), new Response(null, { status: 204 }))
+  const { signal } = new AbortController()
+  assert.deepEqual(await tasksApi.generate(account, { ...input, text: 'private' }), task)
+  assert.deepEqual(await tasksApi.get(account, task.id, signal), progress)
+  assert.deepEqual(await tasksApi.cancel(account, task.id), stopped)
+  await tasksApi.remove(account, task.id)
+  assert.deepEqual(requests.map(({ method, url }) => [method, url]), [
+    ['POST', '/api/tasks/generate'],
+    ['GET', '/api/tasks/a%2Fb'],
+    ['POST', '/api/tasks/a%2Fb/cancel'],
+    ['DELETE', '/api/tasks/a%2Fb'],
+  ])
+  assert.equal(requests[0].headers.get('Content-Type'), 'application/json')
+  assert.deepEqual(JSON.parse(requests[0].body), input)
+  assert.equal(requests[1].signal, signal)
+  assert.ok(requests.slice(1).every((request) => !request.body))
+})
+
+test('job errors distinguish account conflicts, active jobs and quota without exposing submitted content', async (t) => {
+  const cases = [[409, /任务/], [422, /链接/], [429, /上限/], [503, /配置/], [500, /请求失败/]]
+  const details = { detail: input.url + input.template + input.instructions }
+  mockFetch(t, ...cases.map(([status]) => Response.json(details, { status })),
+    Response.json({ detail: 'Account changed' }, { status: 409 }), new Error(details.detail))
+  for (const [, expected] of cases) {
+    await assert.rejects(tasksApi.generate(account, input), (err) => {
+      assert.match(err.message, expected)
+      assert.doesNotMatch(err.message, /bilibili|知识点|例题/)
+      return true
+    })
+  }
+  await assert.rejects(tasksApi.get(account, task.id), /账号/)
+  await assert.rejects(tasksApi.generate(account, input), /无法连接/)
+})
+
+test('skip aborted polls and reject invalid task data without exposing server output', async (t) => {
+  const requests = mockFetch(t, new Response('private'), Response.json([{ ...task, status: 'unknown' }]),
+    Response.json({ ...task, message: { private: true } }))
+  const signal = AbortSignal.abort()
+  await assert.rejects(tasksApi.get(account, task.id, signal), { name: 'AbortError' })
+  await assert.rejects(tasksApi.list(account, signal), { name: 'AbortError' })
+  assert.equal(requests.length, 0)
+  await assert.rejects(tasksApi.get(account, task.id), /数据无效/)
+  await assert.rejects(tasksApi.list(account), /数据无效/)
+  await assert.rejects(tasksApi.get(account, task.id), /数据无效/)
+})

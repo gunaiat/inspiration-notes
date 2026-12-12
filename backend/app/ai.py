@@ -5,36 +5,20 @@ from contextlib import aclosing
 import json
 
 import anyio
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Send
 
 from app import ai_usage, bailian
 from app.auth import require_user
-from app.local_access import require_local_request
+from app.local_access import PrivateInputRoute, require_local_request
 from app.settings import ai_configuration
 
 
-class _PrivateRoute(APIRoute):
-    def get_route_handler(self):
-        handler = super().get_route_handler()
-
-        async def handle(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError:
-                # The default validation response includes the rejected input.
-                raise HTTPException(status_code=422, detail="请检查账号、原文和生成参数。") from None
-
-        return handle
-
-
 router = APIRouter(
-    prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_local_request)], route_class=_PrivateRoute
+    prefix="/api/ai", tags=["ai"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
 )
 
 

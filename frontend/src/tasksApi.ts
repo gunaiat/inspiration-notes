@@ -1,32 +1,94 @@
+export const taskStatusNames = {
+  awaiting_integration: '已收藏',
+  resolving: '正在解析视频',
+  transcribing: '正在转写音频',
+  generating: '正在生成笔记',
+  completed: '已完成',
+  failed: '生成失败',
+  cancelled: '已取消',
+}
+
 export interface Task {
   id: string
   url: string
-  status: 'awaiting_integration'
+  status: keyof typeof taskStatusNames
   created_at: string
+  title?: string
+  note_type?: string
+  template_id?: string
+  note_id?: string
+  message?: string
 }
 
-async function request<T>(account: string, path: string, options?: RequestInit): Promise<T> {
+export interface GenerateTaskInput {
+  url: string
+  note_type: string
+  template_id: string
+  template: string
+  instructions: string
+  allow_asr: boolean
+}
+
+export function isRunning(task: Task) {
+  return task.status === 'resolving' || task.status === 'transcribing' || task.status === 'generating'
+}
+
+const httpErrors: Record<number, string> = {
+  401: '登录已失效，请重新登录。',
+  403: '当前访问环境已变化，请从本机访问。',
+  404: '任务不存在或已被删除，请刷新列表。',
+  413: '提交的内容过长，请精简模板或补充要求。',
+  422: '请检查视频链接、笔记类型和提示词格式。',
+  429: '当前账号已达到调用上限，请联系管理员调整额度。',
+  503: 'AI 服务尚未配置，请联系管理员检查模型设置。',
+}
+
+function isTask(value: unknown): value is Task {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  return typeof item.id === 'string' && typeof item.url === 'string' && typeof item.created_at === 'string'
+    && typeof item.status === 'string' && Object.hasOwn(taskStatusNames, item.status)
+    && ['title', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
+}
+
+async function request<T>(account: string, path: string, options: RequestInit, valid: (value: unknown) => value is T): Promise<T> {
+  options.signal?.throwIfAborted()
   let response: Response
   try {
-    const headers = new Headers(options?.headers)
+    const headers = new Headers(options.headers)
     headers.set('X-Expected-Account', account)
-    response = await fetch(path, { ...options, headers, credentials: 'same-origin' })
+    response = await fetch('/api/tasks' + path, { ...options, headers, credentials: 'same-origin', cache: 'no-store' })
   } catch {
+    options.signal?.throwIfAborted()
     throw new Error('无法连接服务。请刷新列表确认操作结果后再重试。')
   }
   if (!response.ok) {
-    if (response.status === 401) throw new Error('登录已失效，请重新登录。')
-    if (response.status === 403 || response.status === 409) throw new Error('当前账号或访问环境已发生变化，请重新登录。')
-    if (response.status === 404) throw new Error('任务不存在或已被删除，请刷新列表。')
-    if (response.status === 422) throw new Error('链接无效，请检查 B 站视频链接。')
-    throw new Error(`请求失败（${response.status}），请稍后重试。`)
+    if (response.status === 409) {
+      const details = await response.json().catch(() => null)
+      if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
+      throw new Error('任务正在处理或状态已变化，请刷新任务记录。')
+    }
+    throw new Error(httpErrors[response.status] ?? `请求失败（${response.status}），请稍后重试。`)
   }
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
+  const value: unknown = response.status === 204 ? undefined : await response.json().catch(() => null)
+  options.signal?.throwIfAborted()
+  if (!valid(value)) throw new Error('任务数据无效，请刷新任务记录。')
+  return value
 }
 
 export const tasksApi = {
-  list: (account: string, signal?: AbortSignal) => request<Task[]>(account, '/api/tasks', { signal }),
-  create: (account: string, url: string) => request<Task>(account, '/api/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }),
-  remove: (account: string, id: string) => request<void>(account, `/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  list: (account: string, signal?: AbortSignal) =>
+    request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask)),
+  get: (account: string, id: string, signal?: AbortSignal) =>
+    request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
+  generate: (account: string, { url, note_type, template_id, template, instructions, allow_asr }: GenerateTaskInput) =>
+    request(account, '/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, allow_asr }),
+    }, isTask),
+  cancel: (account: string, id: string) =>
+    request(account, `/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, isTask),
+  remove: (account: string, id: string) =>
+    request(account, '/' + encodeURIComponent(id), { method: 'DELETE' }, (data): data is void => data === undefined),
 }

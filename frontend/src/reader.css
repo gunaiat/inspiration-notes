@@ -1,0 +1,21 @@
+.reader-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; }
+.note-reader { color: #30483c; font-size: 15px; line-height: 1.95; overflow-wrap: anywhere; }
+.note-reader > h2:first-child { font-size: 24px; line-height: 1.45; margin: 18px 0 10px; }
+.note-reader h1, .note-reader h2, .note-reader h3 { margin: 1.5em 0 .55em; line-height: 1.6; }
+.note-reader h1, .note-reader h2 { font-size: 19px; }
+.note-reader h3 { font-size: 16px; }
+.note-reader a { color: #2d7555; text-decoration-color: #90b49b; text-underline-offset: 3px; }
+.note-reader blockquote { margin: 1em 0; padding: 12px 18px; background: #f3f7f2; border-left: 3px solid #7ba78b; }
+.note-reader blockquote p:last-child { margin-bottom: 0; }
+.note-reader code { padding: 2px 4px; border-radius: 4px; background: #f3f5f3; font-size: .9em; }
+.note-reader pre, .reader-table { overflow-x: auto; }
+.note-reader pre { background: #f3f5f3; padding: 16px; border-radius: 10px; }
+.note-reader table { border-collapse: collapse; width: 100%; }
+.note-reader th, .note-reader td { border: 1px solid #dce6dc; padding: 6px 10px; text-align: left; }
+.note-reader th { background: #f3f7f2; }
+.note-reader ul, .note-reader ol { padding-left: 1.65em; }
+.note-reader li { margin: .45em 0; }
+.note-reader li input[type="checkbox"] { width: auto; margin: 0 5px 0 0; }
+@media (max-width: 980px) {
+  .notes-layout.reading .note-editor { grid-row: 1; }
+}

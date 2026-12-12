@@ -4,6 +4,9 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
+.template-video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.template-video-grid .template-card { padding: 17px; }
+.template-video-grid .template-card:hover { border-color: #b8d1bd; }
 .template-card, .template-empty {
   padding: 21px;
   background: white;
@@ -21,9 +24,11 @@
   align-items: center;
   gap: 12px;
 }
-.template-title .builtin-course { background: #e8f3e9; color: #4d7d64; }
-.template-title .builtin-meeting { background: #eaf0fa; color: #526f97; }
-.template-title .builtin-video { background: #fbefe4; color: #a56637; }
+.template-title [data-icon="course"] { background: #e8f3e9; color: #4d7d64; }
+.template-title [data-icon="detailed"] { background: #eaf0fa; color: #526f97; }
+.template-title [data-icon="brief"], .template-title [data-icon="video"] { background: #fbefe4; color: #a56637; }
+.template-title [data-icon="tutorial"] { background: #e3f3f1; color: #3d7472; }
+.template-title .text-button { margin-left: auto; flex-shrink: 0; }
 .template-card h3 { font-size: 16px; margin: 0; }
 .template-card p, .template-empty p {
   margin: 0;
@@ -43,11 +48,12 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.template-buttons .note-secondary { padding: 8px 12px; }
-.template-buttons .text-button, .template-tools .text-button {
+.template-buttons .note-secondary, .template-buttons .note-primary { padding: 8px 12px; }
+.template-card .text-button, .template-tools .text-button {
   font-size: 12px;
   color: #406e59;
 }
+.template-card .text-button:hover:not(:disabled) { text-decoration: underline; }
 .template-empty {
   border-style: dashed;
   text-align: center;
@@ -56,12 +62,28 @@
 .template-dialog.note-editor { width: min(600px, 92vw); min-height: 0; }
 .template-dialog .note-editor-heading { margin-bottom: 18px; }
 .template-dialog .note-editor-heading h2 { font-size: 19px; }
-.template-tools { margin-bottom: 7px; justify-content: space-between; }
+.template-tools { margin-bottom: 7px; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
 .template-dialog .template-tools label { margin: 0; }
 .template-help, .template-count { color: #63786d; font-size: 12px; line-height: 1.7; }
 .template-help { margin: 10px 0; }
 .template-count { margin-right: auto; }
 .template-help code { color: #315e4c; background: #edf5ed; padding: 2px 4px; border-radius: 4px; }
+.template-prompt {
+  white-space: pre-wrap;
+  line-height: 1.95;
+  padding: 16px 18px;
+  background: #f2f7f2;
+  color: #395845;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.template-manual { margin-top: 32px; }
+.template-manual summary { cursor: pointer; color: #476658; font-size: 14px; font-weight: 600; }
+.template-manual summary:focus-visible { outline: 2px solid #75a48e; outline-offset: 4px; }
+.template-manual .template-help { margin: 10px 0 16px; }
+@media (min-width: 1300px) {
+  .template-video-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (min-width: 481px) and (max-width: 1020px) {
   .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

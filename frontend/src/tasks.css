@@ -1,0 +1,48 @@
+.tasks-heading button { flex-shrink: 0; }
+.task-list-panel .notes-list-heading { flex-wrap: wrap; }
+.task-list-panel .text-button { margin-left: auto; color: #406e59; font-size: 12px; }
+.task-list-panel .notes-empty { margin: 0; padding: 30px 8px; text-align: center; }
+.task-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: #42624f;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.task-meta time { color: #687f72; }
+.task-meta .task-status { background: #edf2fb; color: #42658b; }
+.task-item[data-status="completed"] .task-status { background: #e9f5eb; color: #326d46; }
+.task-item:is([data-status="cancelled"], [data-status="awaiting_integration"]) .task-status {
+  background: #f1f3f1;
+  color: #586b60;
+}
+.task-item[data-status="failed"] .task-status { background: #fcf2ef; color: #9b443d; }
+.task-item[data-status="failed"] .task-message { color: #9b443d; }
+.task-item-content h3 {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.task-item-content .task-source {
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: #687f72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-item-content .task-message { margin: 8px 0 0; line-height: 1.7; }
+.task-actions button { padding: 8px 12px; }
+@media (max-width: 960px) {
+  .task-list-panel .task-item { flex-direction: column; align-items: stretch; }
+  .task-item .task-actions { justify-content: flex-end; }
+}
+@media (max-width: 480px) {
+  .task-list-panel .notes-list-heading, .task-list .task-item { padding-inline: 0; }
+  .task-list .task-actions { gap: 7px; }
+  .task-actions button { font-size: 12px; padding: 8px 9px; }
+  .tasks-heading.heading-row { flex-wrap: wrap; gap: 12px; }
+}

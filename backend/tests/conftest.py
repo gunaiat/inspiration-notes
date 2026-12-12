@@ -9,9 +9,14 @@ from app import auth
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def isolated_database(monkeypatch, tmp_path):
+    # The worker checks for interrupted jobs at startup, including during health checks.
+    monkeypatch.setenv("INSPIRATION_NOTES_DB_PATH", str(tmp_path / "api.sqlite3"))
+
+
 @pytest.fixture
 def clients(monkeypatch, tmp_path):
-    monkeypatch.setenv("INSPIRATION_NOTES_DB_PATH", str(tmp_path / "api.sqlite3"))
     monkeypatch.setenv("INSPIRATION_AUTH_SECRET", "api-test-secret")
     sent = {}
     monkeypatch.setattr(auth, "_send_code", lambda email, code: sent.__setitem__(email, code))

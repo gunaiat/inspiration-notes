@@ -87,14 +87,18 @@ def list_notes(owner_id: str = Depends(require_user)) -> list[Note]:
 
 @router.post("", response_model=Note, status_code=status.HTTP_201_CREATED)
 def create_note(payload: NoteInput, owner_id: str = Depends(require_user)) -> Note:
+    with closing(_connect()) as connection, connection:
+        return insert_note(connection, payload, owner_id)
+
+
+def insert_note(connection: sqlite3.Connection, payload: NoteInput, owner_id: str) -> Note:
     note_id = str(uuid4())
     timestamp = timestamps.now()
-    with closing(_connect()) as connection, connection:
-        connection.execute(
-            "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (note_id, payload.title, payload.content, timestamp, timestamp, owner_id),
-        )
-        return _get_note(connection, note_id, owner_id)
+    connection.execute(
+        "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (note_id, payload.title, payload.content, timestamp, timestamp, owner_id),
+    )
+    return _get_note(connection, note_id, owner_id)
 
 
 @router.get("/legacy-count")
@@ -139,4 +143,9 @@ def delete_note(note_id: str, expected_updated_at: str = Query(min_length=1, max
         if cursor.rowcount == 0:
             _get_note(connection, note_id, owner_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
+        if any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)")):
+            connection.execute(
+                "UPDATE tasks SET note_id=NULL, message='笔记已删除' WHERE note_id=? AND owner_id=?",
+                (note_id, owner_id),
+            )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
