@@ -106,7 +106,7 @@ export default function AiNoteDialog({
         if (controller.signal.aborted) return
         markdown += delta
         setPartial(markdown)
-      }, controller.signal)
+      }, controller.signal, status.model_version)
       if (!controller.signal.aborted) setResult({ ...response, markdown })
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '生成失败，请稍后重试。')

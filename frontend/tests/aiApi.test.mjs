@@ -11,7 +11,7 @@ const done = JSON.stringify({ type: 'done', model, usage })
 const encoder = new TextEncoder()
 const stream = (body) => new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } })
 const generate = (onDelta = () => {}, signal = new AbortController().signal) =>
-  aiApi.generate(account, input, onDelta, signal)
+  aiApi.generate(account, input, onDelta, signal, 7)
 
 function mockFetch(t, ...responses) {
   const requests = []
@@ -33,7 +33,7 @@ function mockFetch(t, ...responses) {
 
 test('status returns account usage and rejects malformed counters', async (t) => {
   const status = { configured: true, personal: true, provider_host: 'example.com', asr_configured: false,
-    model, call_limit: null, calls: 2, metered_calls: 1, ...usage }
+    model_version: 7, model, call_limit: null, calls: 2, metered_calls: 1, ...usage }
   const requests = mockFetch(t, Response.json(status), Response.json({ ...status, calls: -1 }),
     Response.json({ ...status, call_limit: 0 }), Response.json({ ...status, call_limit: -1 }))
   const { signal } = new AbortController()
@@ -61,10 +61,16 @@ test('generation decodes split UTF-8 and an unterminated final line without losi
   assert.deepEqual(await generate((text) => received.push(text), signal), { model, usage })
   assert.deepEqual(received, parts)
   assert.equal(requests[0].url, '/api/ai/generate')
+  assert.equal(requests[0].headers.get('X-Expected-Model-Version'), '7')
   assert.equal(requests[0].method, 'POST')
   assert.equal(requests[0].headers.get('Content-Type'), 'application/json')
   assert.deepEqual(JSON.parse(requests[0].body), input)
   assert.equal(requests[0].signal, signal)
+})
+
+test('warn before sending drafts to a changed provider', async (t) => {
+  mockFetch(t, Response.json({ detail: 'Model changed' }, { status: 409 }))
+  await assert.rejects(generate(), /模型设置已在其他页面变更/)
 })
 
 test('deltas arrive before completion, and missing metering stays null', async (t) => {

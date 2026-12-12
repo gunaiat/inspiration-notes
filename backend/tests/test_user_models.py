@@ -13,6 +13,7 @@ import pytest
 from app import bailian, model_http, settings, user_models
 from app.database import connect
 from app.private_file import create_private_file
+from app.user_models import ModelConfig
 
 URL = "/api/me/model"
 MODELS = URL + "/models"
@@ -62,16 +63,16 @@ def test_account_encryption_and_system_fallback(clients):
     path = Path(os.environ["INSPIRATION_NOTES_DB_PATH"])
     key_path = Path(str(path) + ".models.key")
     owner = _owner(ALICE)
-    assert user_models.configuration(owner) == (SYSTEM_KEY, "system-model", None)
+    assert user_models.configuration(owner) == ModelConfig(SYSTEM_KEY, "system-model", None, 0)
     assert not key_path.exists()
     saved = alice.put(URL, headers=ALICE, json={**SAVE, "base_url": CUSTOM["base_url"] + "/"})
     assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
     assert saved.json() == {**DEFAULTS, **CHOICE, "version": 1, "api_key_set": True}
     loaded = alice.get(URL, headers=ALICE)
     assert loaded.headers["cache-control"] == "no-store" and loaded.json() == saved.json()
-    assert user_models.configuration(owner) == (KEY, CHOICE["model"], CUSTOM["base_url"])
+    assert user_models.configuration(owner) == ModelConfig(KEY, CHOICE["model"], CUSTOM["base_url"], 1)
     assert bob.get(URL, headers=BOB).json() == DEFAULTS
-    assert user_models.configuration(_owner(BOB)) == (SYSTEM_KEY, "system-model", None)
+    assert user_models.configuration(_owner(BOB)) == ModelConfig(SYSTEM_KEY, "system-model", None, 0)
     assert settings.ai_configuration() == (SYSTEM_KEY, "system-model")
     for secret in (KEY.encode(), SYSTEM_KEY.encode(), key_path.read_bytes()):
         assert secret not in path.read_bytes() and secret not in saved.content + loaded.content
@@ -80,9 +81,9 @@ def test_account_encryption_and_system_fallback(clients):
 
     disabled = alice.put(URL, headers=ALICE, json={**CHOICE, "version": 1, "enabled": False})
     assert disabled.json()["api_key_set"] and not disabled.json()["enabled"]
-    assert user_models.configuration(owner) == (SYSTEM_KEY, "system-model", None)
+    assert user_models.configuration(owner) == ModelConfig(SYSTEM_KEY, "system-model", None, 2)
     assert alice.put(URL, headers=ALICE, json={**CHOICE, "version": 2, "model": "other"}).status_code == 200
-    assert user_models.configuration(owner) == (KEY, "other", CUSTOM["base_url"])
+    assert user_models.configuration(owner) == ModelConfig(KEY, "other", CUSTOM["base_url"], 3)
     assert alice.put(URL, headers=ALICE, json={**CHOICE, "version": 3, "api_key": ""}).status_code == 422
     cleared = alice.put(URL, headers=ALICE, json={**CHOICE, "version": 3, "enabled": False, "api_key": ""})
     assert not cleared.json()["api_key_set"]
@@ -107,7 +108,7 @@ def test_discovery_only_uses_personal_keys_and_cannot_modify_settings(clients, u
     assert response.json() == {"models": upstream.return_value} and response.headers["cache-control"] == "no-store"
     assert alice.post(MODELS, headers=ALICE, json={**CUSTOM, "version": 1}).status_code == 200
     upstream.assert_awaited_with(CUSTOM["base_url"], KEY)
-    assert user_models.configuration(_owner(ALICE)) == (KEY, CHOICE["model"], CUSTOM["base_url"])
+    assert user_models.configuration(_owner(ALICE)) == ModelConfig(KEY, CHOICE["model"], CUSTOM["base_url"], 1)
     upstream.side_effect = model_http.ProviderError("模型服务鉴权失败。")
     response = alice.post(MODELS, headers=ALICE, json={**CUSTOM, "version": 1})
     assert response.status_code == 502 and KEY not in response.text and SYSTEM_KEY not in response.text
@@ -119,14 +120,14 @@ def test_deepseek_preset_and_provider_change_need_explicit_key(clients, upstream
     preset = {**DEEPSEEK, "enabled": True, "model": "deepseek-flash"}
     result = alice.put(URL, headers=ALICE, json={**preset, "api_key": KEY})
     assert result.json()["api_key_set"] and not result.json()["system_configured"]
-    assert user_models.configuration(_owner(ALICE)) == (KEY, preset["model"], DEEPSEEK["base_url"])
+    assert user_models.configuration(_owner(ALICE)) == ModelConfig(KEY, preset["model"], DEEPSEEK["base_url"], 1)
     change = {**DEEPSEEK, "version": 1, "provider": "custom"}
     assert alice.post(MODELS, headers=ALICE, json=change).status_code == 422
     assert alice.put(URL, headers=ALICE, json={**preset, **change}).status_code == 422
     upstream.assert_not_awaited()
     replacement = {**preset, **change, "api_key": "replacement-key"}
     assert alice.put(URL, headers=ALICE, json=replacement).status_code == 200
-    assert user_models.configuration(_owner(ALICE))[0] == "replacement-key"
+    assert user_models.configuration(_owner(ALICE)).api_key == "replacement-key"
 
 
 def test_invalid_inputs_never_echo_credentials(clients, upstream):
@@ -179,10 +180,12 @@ def test_personal_model_drives_status_and_generation_without_granting_asr(client
     result = alice.get("/api/ai/status", headers=ALICE)
     status = result.json()
     assert status["configured"] and status["personal"] and not status["asr_configured"]
+    assert status["model_version"] == 1
     assert status["model"] == CHOICE["model"] and status["provider_host"] == "api.example.com"
     assert not bob.get("/api/ai/status", headers=BOB).json()["configured"]
     data = {"text": "测试原文"}
-    generated = alice.post("/api/ai/generate", headers=ALICE, json=data)
+    headers = {**ALICE, "X-Expected-Model-Version": str(status["model_version"])}
+    generated = alice.post("/api/ai/generate", headers=headers, json=data)
     assert json.loads(generated.text.splitlines()[-1]) == {"type": "done", "model": CHOICE["model"], "usage": None}
     assert calls == [(CUSTOM["base_url"], KEY, CHOICE["model"])]
     assert KEY not in result.text + generated.text
@@ -191,8 +194,12 @@ def test_personal_model_drives_status_and_generation_without_granting_asr(client
     assert alice.get("/api/ai/status", headers=ALICE).json()["asr_configured"]
     assert alice.put(URL, headers=ALICE, json={**CHOICE, "version": 1, "enabled": False}).status_code == 200
     status = alice.get("/api/ai/status", headers=ALICE).json()
-    assert not status["personal"] and status["model"] == "system-model"
-    generated = alice.post("/api/ai/generate", headers=ALICE, json=data)
+    assert not status["personal"] and status["model"] == "system-model" and status["model_version"] == 2
+    stale = alice.post("/api/ai/generate", headers=headers, json=data)
+    assert stale.status_code == 409 and stale.json() == {"detail": "Model changed"}
+    assert len(calls) == 1 and alice.get("/api/ai/status", headers=ALICE).json()["calls"] == 1
+    headers["X-Expected-Model-Version"] = str(status["model_version"])
+    generated = alice.post("/api/ai/generate", headers=headers, json=data)
     assert calls[-1] == (None, SYSTEM_KEY, "system-model")
     assert KEY not in generated.text and SYSTEM_KEY not in generated.text
 

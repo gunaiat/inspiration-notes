@@ -48,8 +48,9 @@ def offline(monkeypatch):
     monkeypatch.setattr(bailian, "stream", Mock(side_effect=stream))
 
 
-def start(client, **changes):
-    response = client.post(GENERATE, headers=ALICE, json={**PAYLOAD, **changes})
+def start(client, *, model_version=None, **changes):
+    headers = ALICE if model_version is None else {**ALICE, "X-Expected-Model-Version": str(model_version)}
+    response = client.post(GENERATE, headers=headers, json={**PAYLOAD, **changes})
     assert response.status_code == 202
     task = response.json()
     assert task["status"] == "resolving" and task["url"] == "https://b23.tv/demo?p=2"
@@ -288,7 +289,7 @@ def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeyp
     assert status["asr_configured"] is has_asr
     assert not bob.get(STATUS).json()["personal"]
     bilibili.resolve.return_value = AUDIO
-    task = finished(alice, start(alice))
+    task = finished(alice, start(alice, model_version=status["model_version"]))
     if has_asr:
         speech.transcribe.assert_awaited_once()
         assert speech.transcribe.await_args.kwargs["api_key"] == KEY
@@ -298,7 +299,7 @@ def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeyp
         speech.transcribe.assert_not_awaited()
         bailian.stream.assert_not_called()
         bilibili.resolve.return_value = CAPTIONS
-        task = finished(alice, start(alice))
+        task = finished(alice, start(alice, model_version=status["model_version"]))
     assert task["status"] == "completed"
     assert alice.get(STATUS).json()["calls"] == 1
     bailian.stream.assert_called_once_with(
@@ -307,3 +308,40 @@ def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeyp
         instructions=PAYLOAD["instructions"],
     )
     assert all(value not in alice.get("/api/tasks").text for value in (KEY, personal["api_key"]))
+
+
+def test_video_rejects_stale_destination_and_keeps_accepted_snapshot(clients):
+    alice = clients[0]
+    personal = {
+        "version": 0, "enabled": True, "provider": "custom", "base_url": "https://first.example.com/v1",
+        "model": "model", "api_key": "test-first-key",
+    }
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).status_code == 200
+    seen = alice.get(STATUS).json()["model_version"]
+    switched = {**personal, "version": seen, "base_url": "https://next.example.com/v1", "api_key": "test-next-key"}
+    assert alice.put("/api/me/model", headers=ALICE, json=switched).status_code == 200
+    for headers in (ALICE, {**ALICE, "X-Expected-Model-Version": str(seen)}):
+        result = alice.post(GENERATE, headers=headers, json=PAYLOAD)
+        assert result.status_code == 409 and result.json() == {"detail": "Model changed"}
+    assert alice.get("/api/tasks").json() == [] and alice.get(STATUS).json()["calls"] == 0
+    bilibili.resolve.assert_not_awaited()
+    bailian.stream.assert_not_called()
+
+    # Settings changed after submission must not reroute an already accepted task.
+    release = Event()
+
+    async def resolve(url):
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return CAPTIONS
+
+    bilibili.resolve.side_effect = resolve
+    current = alice.get(STATUS).json()["model_version"]
+    path = start(alice, model_version=current)
+    try:
+        assert alice.put("/api/me/model", headers=ALICE, json={**personal, "version": current}).status_code == 200
+    finally:
+        release.set()
+    assert finished(alice, path)["status"] == "completed"
+    assert bailian.stream.call_args.kwargs["base_url"] == switched["base_url"]
+    assert bailian.stream.call_args.kwargs["api_key"] == switched["api_key"]

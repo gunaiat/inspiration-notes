@@ -1,6 +1,7 @@
 """Private, account-scoped model settings and OpenAI-compatible model discovery."""
 
 from contextlib import closing
+from dataclasses import dataclass, field
 import sqlite3
 from typing import Literal
 
@@ -113,12 +114,23 @@ def _load(owner_id: str = Depends(_owner)) -> ModelInput:
         return _read(db, owner_id)
 
 
-def configuration(owner_id: str) -> tuple[str, str, str | None]:
+@dataclass(frozen=True)
+class ModelConfig:
+    api_key: str = field(repr=False)
+    model: str
+    base_url: str | None
+    version: int
+
+
+def configuration(owner_id: str, *, expected_version: int | None = None) -> ModelConfig:
     config = _load(owner_id)
+    # Compare and use the very same snapshot. Another tab may switch services at any time.
+    if expected_version is not None and expected_version != config.version:
+        raise HTTPException(409, "Model changed")
     if config.enabled:
-        return config.api_key, config.model, config.base_url
+        return ModelConfig(config.api_key, config.model, config.base_url, config.version)
     key, model = settings.ai_configuration()
-    return key, model, None
+    return ModelConfig(key, model, None, config.version)
 
 
 @router.get("")

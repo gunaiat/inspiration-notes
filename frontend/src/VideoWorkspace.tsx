@@ -124,7 +124,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       const created = await tasksApi.generate(account, {
         url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
         template: preset?.prompt ?? custom!.content, instructions, allow_asr: useAsr,
-      })
+      }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
     } catch (err) {

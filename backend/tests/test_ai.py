@@ -18,7 +18,7 @@ PAYLOAD = {"text": "原始字幕内容", "template": "私人模板", "instructio
 USAGE = {"prompt_tokens": 50, "completion_tokens": 17, "total_tokens": 67}
 EMPTY = {
     "configured": True, "model": "qwen-plus", "call_limit": None, "calls": 0, "metered_calls": 0,
-    "personal": False, "provider_host": "", "asr_configured": True,
+    "personal": False, "provider_host": "", "asr_configured": True, "model_version": 0,
     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 }
 
@@ -141,6 +141,22 @@ def test_validation_rejects_overflow_without_returning_source(clients):
     assert alice.get(STATUS).json() == EMPTY
 
 
+def test_model_change_blocks_legacy_or_stale_submissions_before_charge(clients):
+    alice, bob, _ = clients
+    seen = alice.get(STATUS, headers=ACCOUNT).json()["model_version"]
+    assert seen == 0
+    personal = {
+        "version": seen, "enabled": True, "provider": "custom", "base_url": "https://model.example.com/v1",
+        "model": "model", "api_key": "test-personal-key",
+    }
+    assert alice.put("/api/me/model", headers=ACCOUNT, json=personal).status_code == 200
+    for headers in (ACCOUNT, {**ACCOUNT, "X-Expected-Model-Version": str(seen)}):
+        result = alice.post(GENERATE, headers=headers, json=PAYLOAD)
+        assert result.status_code == 409 and result.json() == {"detail": "Model changed"}
+    assert alice.get(STATUS).json()["calls"] == 0
+    assert bob.get(STATUS).json() == EMPTY
+
+
 def test_stream_and_account_aggregates_without_content_storage(clients, monkeypatch):
     alice, bob, _ = clients
     monkeypatch.setenv("INSPIRATION_AI_MODEL", " custom-model ")
@@ -172,7 +188,7 @@ def test_stream_and_account_aggregates_without_content_storage(clients, monkeypa
     monkeypatch.delenv("DASHSCOPE_API_KEY")
     assert alice.get(STATUS).json() == {
         "configured": False, "model": "custom-model", "call_limit": None, "calls": 3, "metered_calls": 2,
-        "personal": False, "provider_host": "", "asr_configured": False,
+        "personal": False, "provider_host": "", "asr_configured": False, "model_version": 0,
         "prompt_tokens": 100, "completion_tokens": 34, "total_tokens": 134,
     }
     assert alice.get("/api/notes").json() == []

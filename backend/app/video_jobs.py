@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager, closing
 import re
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
@@ -57,13 +58,10 @@ async def lifespan(_: FastAPI):
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-ModelConfig = tuple[str, str, str | None]
-
-
-def _enqueue(owner: str, payload: VideoInput) -> tuple[tasks.Task, ModelConfig]:
+def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task, user_models.ModelConfig]:
     # Freeze the destination when the user submits. Keep credentials out of the persisted task.
-    config = user_models.configuration(owner)
-    if not config[0]:
+    config = user_models.configuration(owner, expected_version=version)
+    if not config.api_key:
         raise HTTPException(503, "请先在模型设置中配置生成模型。")
     usage = ai_usage.for_account(owner)
     if usage["call_limit"] is not None and usage["calls"] >= usage["call_limit"]:
@@ -121,12 +119,11 @@ def _save(owner: str, task_id: str, video: bilibili.Video, markdown: str) -> Non
         )
 
 
-async def _process(owner: str, task_id: str, payload: VideoInput, config: ModelConfig) -> None:
+async def _process(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
     video = await bilibili.resolve(payload.url)
     text = video.transcript
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请开启自动转写后重试。")
-    key, model, base_url = config
 
     async def progress(state: str, message: str) -> None:
         if not await run_in_threadpool(_update, owner, task_id, state, message, video):
@@ -143,7 +140,7 @@ async def _process(owner: str, task_id: str, payload: VideoInput, config: ModelC
             charged = True
 
     if not text:
-        asr_key = (await run_in_threadpool(settings.ai_configuration))[0] if base_url else key
+        asr_key = (await run_in_threadpool(settings.ai_configuration))[0] if config.base_url else config.api_key
         if not asr_key:
             raise speech.SpeechError("视频没有公开字幕，自动转写需要管理员配置百炼语音识别。")
         await progress("transcribing", "未找到公开字幕，正在提取音轨")
@@ -155,8 +152,8 @@ async def _process(owner: str, task_id: str, payload: VideoInput, config: ModelC
     if not charged:
         await run_in_threadpool(ai_usage.start_call, owner)
     stream = bailian.stream(
-        api_key=key, model=model, text=text, template=payload.template, instructions=payload.instructions,
-        base_url=base_url,
+        api_key=config.api_key, model=config.model, base_url=config.base_url,
+        text=text, template=payload.template, instructions=payload.instructions,
     )
     chunks = []
     async with aclosing(stream):
@@ -175,7 +172,7 @@ async def _process(owner: str, task_id: str, payload: VideoInput, config: ModelC
     await run_in_threadpool(_save, owner, task_id, video, markdown)
 
 
-async def _run(owner: str, task_id: str, payload: VideoInput, config: ModelConfig) -> None:
+async def _run(owner: str, task_id: str, payload: VideoInput, config: user_models.ModelConfig) -> None:
     try:
         async with asyncio.timeout(3600):
             await _process(owner, task_id, payload, config)
@@ -197,8 +194,13 @@ async def _run(owner: str, task_id: str, payload: VideoInput, config: ModelConfi
 
 
 @router.post("/generate", status_code=202, response_model_exclude_none=True)
-async def generate(payload: VideoInput, x_expected_account: str = Header(), owner: str = Depends(require_user)) -> tasks.Task:
-    task, config = await run_in_threadpool(_enqueue, owner, payload)
+async def generate(
+    payload: VideoInput,
+    x_expected_account: str = Header(),
+    owner: str = Depends(require_user),
+    x_expected_model_version: Annotated[int, Header(ge=0)] = 0,
+) -> tasks.Task:
+    task, config = await run_in_threadpool(_enqueue, owner, payload, x_expected_model_version)
     job = asyncio.create_task(_run(owner, task.id, payload, config))
     _jobs[task.id] = job
     job.add_done_callback(lambda _: _jobs.pop(task.id, None))
