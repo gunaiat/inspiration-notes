@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "tsc src/transcript.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/transcript.test.mjs",
+    "test": "tsc src/transcript.ts src/noteTemplates.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/transcript.test.mjs tests/noteTemplates.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -1,0 +1,72 @@
+.templates-heading .note-primary { flex-shrink: 0; }
+.template-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.template-card, .template-empty {
+  padding: 21px;
+  background: white;
+  border: 1px solid #e1eae2;
+  border-radius: 14px;
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.template-title, .template-buttons, .template-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.template-title .builtin-course { background: #e8f3e9; color: #4d7d64; }
+.template-title .builtin-meeting { background: #eaf0fa; color: #526f97; }
+.template-title .builtin-video { background: #fbefe4; color: #a56637; }
+.template-card h3 { font-size: 16px; margin: 0; }
+.template-card p, .template-empty p {
+  margin: 0;
+  color: #63786d;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.template-excerpt {
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.template-buttons {
+  margin-top: auto;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.template-buttons .note-secondary { padding: 8px 12px; }
+.template-buttons .text-button, .template-tools .text-button {
+  font-size: 12px;
+  color: #406e59;
+}
+.template-empty {
+  border-style: dashed;
+  text-align: center;
+  padding: 32px 20px;
+}
+.template-dialog.note-editor { width: min(600px, 92vw); min-height: 0; }
+.template-dialog .note-editor-heading { margin-bottom: 18px; }
+.template-dialog .note-editor-heading h2 { font-size: 19px; }
+.template-tools { margin-bottom: 7px; justify-content: space-between; }
+.template-dialog .template-tools label { margin: 0; }
+.template-help, .template-count { color: #63786d; font-size: 12px; line-height: 1.7; }
+.template-help { margin: 10px 0; }
+.template-count { margin-right: auto; }
+.template-help code { color: #315e4c; background: #edf5ed; padding: 2px 4px; border-radius: 4px; }
+@media (min-width: 481px) and (max-width: 1020px) {
+  .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .template-grid { grid-template-columns: minmax(0, 1fr); }
+  .template-card { padding: 17px; gap: 12px; }
+  .template-title .action-icon { width: 36px; height: 36px; }
+}
