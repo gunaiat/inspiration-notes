@@ -13,6 +13,9 @@ import httpx
 
 
 DEEPSEEK_BASE = "https://api.deepseek.com"
+_DEEPSEEK_BASES = (DEEPSEEK_BASE, DEEPSEEK_BASE + "/v1")
+# Some local DNS proxies assign synthetic addresses in these benchmark ranges.
+_PROXY_RANGES = (ip_network("198.18.0.0/15"), ip_network("2001:2::/48"))
 _BAD_URL = "请填写公网 HTTPS 接口地址，不要包含账号、密码、查询参数或片段。"
 _INVALID = "模型服务返回的数据格式异常，请检查接口地址和兼容性。"
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
@@ -25,6 +28,10 @@ _SPECIAL = tuple(map(ip_network, (
 
 class ProviderError(Exception):
     """Safe to show to the caller. Never include URLs, credentials or upstream messages."""
+
+    def __init__(self, message: str, code: str = "invalid"):
+        super().__init__(message)
+        self.code = code
 
 
 def _public(ip: IPv4Address | IPv6Address) -> bool:
@@ -91,21 +98,28 @@ async def _pinned_url(url: httpx.URL) -> httpx.URL:
         timeout=5,
     )
     addresses = [ip_address(answer[4][0]) for answer in answers]
-    if not addresses or not all(_public(ip) for ip in addresses):
-        raise ProviderError("模型接口必须解析到公网地址。")
+    # Only the fixed DeepSeek API endpoints can use proxy mappings. Preserve TLS
+    # validation against the original name and never accept a mixed private answer.
+    official = str(url) in {
+        base + path for base in _DEEPSEEK_BASES for path in ("/models", "/chat/completions")
+    }
+    if not addresses or not all(
+        _public(ip) or (official and any(ip in network for network in _PROXY_RANGES)) for ip in addresses
+    ):
+        raise ProviderError("模型接口必须解析到公网地址。", "address")
     return url.copy_with(host=str(addresses[0]))
 
 
 def _service_error(status: int) -> ProviderError:
     if status in (401, 403):
-        return ProviderError("模型服务鉴权失败，请检查 API Key 和模型权限。")
+        return ProviderError("模型服务鉴权失败，请检查 API Key 和模型权限。", "auth")
     if status in (402, 429):
-        return ProviderError("模型服务请求受限，请检查可用额度或稍后重试。")
+        return ProviderError("模型服务请求受限，请检查可用额度或稍后重试。", "quota")
     if status in (400, 413, 422):
-        return ProviderError("模型服务未接受请求，请检查模型配置或缩短原文后重试。")
+        return ProviderError("模型服务未接受请求，请检查模型配置或缩短原文后重试。", "endpoint")
     if status == 404 or 300 <= status < 400:
-        return ProviderError("请检查接口地址，确认服务支持 OpenAI 兼容接口且无需重定向。")
-    return ProviderError("模型服务暂时不可用，请稍后重试。")
+        return ProviderError("请检查接口地址，确认服务支持 OpenAI 兼容接口且无需重定向。", "endpoint")
+    return ProviderError("模型服务暂时不可用，请稍后重试。", "unavailable")
 
 
 @asynccontextmanager
@@ -114,11 +128,11 @@ async def request(base_url: str, api_key: str, payload: dict | None = None) -> A
     try:
         base = normalize_base(base_url)
     except ValueError:
-        raise ProviderError(_BAD_URL) from None
+        raise ProviderError(_BAD_URL, "address") from None
     if not isinstance(api_key, str) or not re.fullmatch(r"[!-~]+", api_key) or api_key in base:
         raise ProviderError("请检查 API Key 和接口地址。")
     chat = payload is not None
-    if chat and base in (DEEPSEEK_BASE, DEEPSEEK_BASE + "/v1"):
+    if chat and base in _DEEPSEEK_BASES:
         # DeepSeek enables reasoning by default. Reserve the output budget for the notes.
         payload = {**payload, "thinking": {"type": "disabled"}}
     url = httpx.URL(base + ("/chat/completions" if chat else "/models"))
@@ -146,9 +160,9 @@ async def request(base_url: str, api_key: str, payload: dict | None = None) -> A
                     raise ProviderError(_INVALID)
                 yield response
     except (TimeoutError, httpx.TimeoutException):
-        raise ProviderError("模型服务请求超时，请稍后重试。") from None
+        raise ProviderError("模型服务请求超时，请稍后重试。", "timeout") from None
     except (OSError, httpx.HTTPError):
-        raise ProviderError("无法连接模型服务，请检查接口地址和网络。") from None
+        raise ProviderError("无法连接模型服务，请检查接口地址和网络。", "network") from None
     except (ValueError, RecursionError):
         raise ProviderError(_INVALID) from None
 
@@ -164,7 +178,7 @@ async def list_models(base_url: str, api_key: str) -> list[str]:
                 body.extend(block)
             result = json.loads(body.decode("utf-8"))
     except TimeoutError:
-        raise ProviderError("获取模型列表超时，请稍后重试。") from None
+        raise ProviderError("获取模型列表超时，请稍后重试。", "timeout") from None
     if not isinstance(result, dict) or not isinstance(result.get("data"), list) or "error" in result:
         raise ProviderError(_INVALID)
     models = {}
@@ -172,5 +186,5 @@ async def list_models(base_url: str, api_key: str) -> list[str]:
         if isinstance(item, dict) and valid_model_id(item.get("id")) and api_key not in item["id"]:
             models[item["id"]] = None
     if not models:
-        raise ProviderError("未获取到可用模型，请检查接口地址和模型权限。")
+        raise ProviderError("未获取到可用模型，请检查接口地址和模型权限。", "empty")
     return list(models)

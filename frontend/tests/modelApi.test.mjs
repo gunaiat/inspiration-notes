@@ -72,6 +72,25 @@ test('saving keeps an existing personal key on the same endpoint or replaces it 
   assert.deepEqual(JSON.parse(requests[1].body), { ...custom, version: next.version, api_key: key })
 })
 
+test('trim pasted keys before validation, requests and secret checks for both operations', async (t) => {
+  const pasted = '\r\n\t ' + key + ' \u3000\n'
+  const requests = mockFetch(t, Response.json({ models: [draft.model] }), Response.json(saved),
+    Response.json({ models: ['echo-' + key] }), Response.json({ ...saved, system_model: 'echo-' + key }))
+  await modelApi.models(account, defaultConfig, draft, pasted)
+  await modelApi.save(account, defaultConfig, draft, pasted, false)
+  const safeError = (err) => err instanceof ModelError && !err.message.includes(key)
+  await assert.rejects(modelApi.models(account, saved, draft, pasted), safeError)
+  await assert.rejects(modelApi.save(account, saved, draft, pasted, false), safeError)
+  await assert.rejects(modelApi.save(account, saved, { ...draft, model: 'model-' + key }, pasted, false), safeError)
+  await assert.rejects(modelApi.models(account, saved, { ...custom, base_url: custom.base_url + '/' + key }, pasted), safeError)
+  for (const invalid of ['   ', 'with space', 'with\ttab', 'with\r\nnewline', ' ' + 'x'.repeat(513) + ' ']) {
+    await assert.rejects(modelApi.models(account, saved, draft, invalid), /API Key/)
+    await assert.rejects(modelApi.save(account, saved, draft, invalid, false), /API Key/)
+  }
+  assert.equal(requests.length, 4)
+  for (const request of requests) assert.equal(JSON.parse(request.body).api_key, key)
+})
+
 test('system mode ignores hidden personal edits and clears the key only when requested', async (t) => {
   const disabled = { ...saved, enabled: false, version: 4 }
   const cleared = { ...disabled, api_key_set: false, version: 5 }
@@ -118,6 +137,30 @@ test('handle conflicts, validation, upstream and network failures without reflec
   await assert.rejects(modelApi.save(account, saved, draft, key, false), { kind: 'session', message: /账号/ })
   await assert.rejects(modelApi.get(account), /无法连接/)
   assert.equal(requests.length, statuses.length + 2)
+})
+
+test('only trusted error codes on model discovery 502 responses select specific guidance', async (t) => {
+  const generic = /无法获取模型/
+  const cases = [
+    ['auth', /鉴权失败/], ['quota', /额度/], ['endpoint', /\/models/], ['network', /无法连接模型服务/],
+    ['timeout', /超时/], ['address', /公网 HTTPS/], ['invalid', /格式无效/], ['empty', /未返回可用模型/],
+    ['unavailable', /暂时不可用/], ['constructor', generic], ['__proto__', generic], [key, generic], [null, generic],
+  ]
+  const response = (reason, status = 502) => Response.json({ detail: 'server detail ' + key }, {
+    status, headers: reason ? { 'X-Model-Error': reason } : {},
+  })
+  mockFetch(t, ...cases.map(([reason]) => response(reason)), response('auth', 429), response('auth'), response('auth'))
+  for (const [, expected] of cases) {
+    await assert.rejects(modelApi.models(account, saved, draft, key), (err) => {
+      assert.ok(err instanceof ModelError)
+      assert.match(err.message, expected)
+      assert.doesNotMatch(err.message, /server detail|private-test-value/)
+      return true
+    })
+  }
+  await assert.rejects(modelApi.models(account, saved, draft, key), /操作过于频繁/)
+  await assert.rejects(modelApi.get(account), generic)
+  await assert.rejects(modelApi.save(account, saved, draft, key, false), generic)
 })
 
 test('aborted requests and unexpected responses cannot populate settings or model choices', async (t) => {

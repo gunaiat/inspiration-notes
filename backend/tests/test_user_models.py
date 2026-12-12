@@ -109,9 +109,10 @@ def test_discovery_only_uses_personal_keys_and_cannot_modify_settings(clients, u
     assert alice.post(MODELS, headers=ALICE, json={**CUSTOM, "version": 1}).status_code == 200
     upstream.assert_awaited_with(CUSTOM["base_url"], KEY)
     assert user_models.configuration(_owner(ALICE)) == ModelConfig(KEY, CHOICE["model"], CUSTOM["base_url"], 1)
-    upstream.side_effect = model_http.ProviderError("模型服务鉴权失败。")
+    upstream.side_effect = model_http.ProviderError("模型服务鉴权失败。", "auth")
     response = alice.post(MODELS, headers=ALICE, json={**CUSTOM, "version": 1})
     assert response.status_code == 502 and KEY not in response.text and SYSTEM_KEY not in response.text
+    assert response.headers["X-Model-Error"] == "auth"
 
 
 def test_deepseek_preset_and_provider_change_need_explicit_key(clients, upstream, monkeypatch):

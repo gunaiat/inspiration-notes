@@ -91,6 +91,43 @@ def test_reject_every_unsafe_dns_answer(monkeypatch, addresses):
     assert not requests and KEY not in str(exc.value)
 
 
+@pytest.mark.parametrize("prefix", ["", "/v1"])
+@pytest.mark.parametrize("addresses", [["198.18.0.195", "2001:2::110"], ["2001:2::110"]])
+def test_official_deepseek_accepts_local_proxy_dns_for_models_and_generation(monkeypatch, prefix, addresses):
+    calls = mock_dns(monkeypatch, addresses)
+    base = model_http.DEEPSEEK_BASE + prefix
+    discovery = mock_transport(monkeypatch, httpx.Response(200, json={"data": [{"id": "deepseek-flash"}]}))
+    assert asyncio.run(model_http.list_models(base, KEY)) == ["deepseek-flash"]
+    generation = mock_transport(monkeypatch, httpx.Response(200))
+
+    async def generate():
+        async with model_http.request(base, KEY, {"model": "deepseek-flash"}):
+            pass
+
+    asyncio.run(generate())
+    assert calls == [("api.deepseek.com", 443)] * 2
+    for req, path in ((discovery[0], "/models"), (generation[0], "/chat/completions")):
+        assert req.url.host == addresses[0] and req.url.path == prefix + path
+        assert req.headers["Host"] == req.extensions["sni_hostname"] == "api.deepseek.com"
+
+
+@pytest.mark.parametrize(("base", "addresses"), [
+    (BASE, ["198.18.0.195", "2001:2::110"]),
+    ("https://api.deepseek.com.example.org", ["198.18.0.195"]),
+    ("https://api.deepseek.com:8443", ["198.18.0.195"]),
+    ("https://api.deepseek.com/other", ["2001:2::110"]),
+    (model_http.DEEPSEEK_BASE, ["198.18.0.195", "127.0.0.1"]),
+    (model_http.DEEPSEEK_BASE, ["::1"]),
+    (model_http.DEEPSEEK_BASE, ["10.0.0.1"]),
+])
+def test_proxy_exception_never_applies_to_custom_endpoints_or_private_dns(monkeypatch, base, addresses):
+    mock_dns(monkeypatch, addresses)
+    requests = mock_transport(monkeypatch, httpx.Response(200))
+    with pytest.raises(model_http.ProviderError) as exc:
+        asyncio.run(model_http.list_models(base, KEY))
+    assert exc.value.code == "address" and not requests
+
+
 @pytest.mark.parametrize("first", ["1.1.1.1", "2606:4700:4700::1111"])
 def test_model_discovery_pins_ip_but_keeps_host_and_tls_name(monkeypatch, first):
     calls = mock_dns(monkeypatch, [first, "8.8.8.8"])
