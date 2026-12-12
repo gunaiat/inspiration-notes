@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import NotesPage from './NotesPage'
 import TasksPage from './TasksPage'
+import TranscriptImport from './TranscriptImport'
+import type { NoteInput } from './notesApi'
 import LoginPage from './LoginPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
@@ -46,7 +48,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
-function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
+function Overview({ onNavigate, onImport }: { onNavigate: (page: Page) => void; onImport: () => void }) {
   return (
     <>
       <div className="heading-row">
@@ -58,7 +60,7 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
         <div className="intro-content">
           <div className="intro-label"><Icon name="spark" size={16} /> 从这里开始</div>
           <h2 id="start-title">好内容，值得被<br /><em>好好记录。</em></h2>
-          <p>未来你可以通过链接或上传文件，把音视频整理成一篇易读、可编辑的笔记。</p>
+          <p>导入字幕或文字稿，保留关键时间点，边看边整理自己的笔记。</p>
           <button className="text-button" onClick={() => onNavigate('notes')}>开始记录笔记 <Icon name="arrow" size={16} /></button>
         </div>
         <div className="intro-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-paper"><span className="paper-spark">✳</span><i /><i /><i /><i /></div><div className="art-star">✦</div><div className="art-dot" /></div>
@@ -66,8 +68,16 @@ function Overview({ onNavigate }: { onNavigate: (page: Page) => void }) {
 
       <div className="section-heading"><div><p className="eyebrow">CREATE A NOTE</p><h2>开启一篇新笔记</h2></div><span>选择适合你的方式</span></div>
       <div className="action-grid">
-        <button type="button" className="action-card action-card-button" onClick={() => onNavigate('tasks')}><div className="action-icon mint"><Icon name="link" size={22} /></div><div className="action-body"><div className="card-title"><h3>保存 B 站链接</h3><span>转写待接入</span></div><p>先保存视频链接，稍后整理内容。</p></div><Icon name="arrow" size={19} /></button>
-        <article className="action-card"><div className="action-icon peach"><Icon name="upload" size={22} /></div><div className="action-body"><div className="card-title"><h3>上传文件</h3><span>规划中</span></div><p>上传音视频或字幕，让想法慢慢成形。</p></div><Icon name="arrow" size={19} /></article>
+        <button type="button" className="action-card action-card-button" onClick={() => onNavigate('tasks')}>
+          <span className="action-icon mint"><Icon name="link" size={22} /></span>
+          <span className="action-body"><span className="card-title"><strong>保存 B 站链接</strong></span><span className="action-description">收藏视频链接，导入字幕时附上来源。</span></span>
+          <Icon name="arrow" size={19} />
+        </button>
+        <button type="button" className="action-card action-card-button" onClick={onImport}>
+          <span className="action-icon peach"><Icon name="upload" size={22} /></span>
+          <span className="action-body"><span className="card-title"><strong>导入字幕或文稿</strong></span><span className="action-description">从 SRT、VTT 或 TXT 文件新建笔记。</span></span>
+          <Icon name="arrow" size={19} />
+        </button>
       </div>
 
       <section className="recent-section" aria-labelledby="recent-title"><div className="section-heading"><div><p className="eyebrow">YOUR NOTES</p><h2 id="recent-title">我的笔记</h2></div><button className="text-button" onClick={() => onNavigate('notes')}>查看全部 <Icon name="arrow" size={16} /></button></div><div className="empty-state"><div className="empty-icon"><Icon name="file" size={25} /></div><div><h3>你的灵感，等待被记录</h3><p>前往我的笔记，创建和管理你的记录。</p></div></div></section>
@@ -81,7 +91,8 @@ function Placeholder({ page }: { page: 'tasks' | 'templates' }) {
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [page, setPage] = useState<Page>('overview')
+  const [{ page, initialDraft }, setView] = useState<{ page: Page; initialDraft?: NoteInput }>({ page: 'overview' })
+  const [importSource, setImportSource] = useState<{ url?: string } | null>(null)
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
@@ -90,7 +101,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     if (next === page) return
     if (noteBlock.busy) return
     if (noteBlock.dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？')) return
-    setPage(next)
+    setView({ page: next })
   }
   const logout = async () => {
     if (loggingOut || noteBlock.busy) return
@@ -111,7 +122,28 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 项目初始化</div></div>
     </aside>
-    <main className="main"><div className="topbar"><span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span><div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div></div><div className="content" inert={loggingOut}>{logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}{page === 'overview' ? <Overview onNavigate={navigate} /> : page === 'notes' ? <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} /> : page === 'tasks' ? <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} /> : <Placeholder page={page} />}<footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer></div></main>
+    <main className="main">
+      <div className="topbar">
+        <span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span>
+        <div className="account-menu"><span title={session.email}>{session.email}</span><button type="button" onClick={logout} disabled={loggingOut || noteBlock.busy}>{loggingOut ? '退出中…' : '退出登录'}</button></div>
+      </div>
+      <div className="content" inert={loggingOut}>
+        {logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}
+        {page === 'overview' && <Overview onNavigate={navigate} onImport={() => setImportSource({})} />}
+        {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email} initialDraft={initialDraft} />}
+        {page === 'tasks' && <TasksPage onBlockChange={onBlockChange} accountEmail={session.email} onImport={(url) => setImportSource({ url })} />}
+        {page === 'templates' && <Placeholder page={page} />}
+        <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>
+      </div>
+    </main>
+    {importSource && <TranscriptImport
+      sourceUrl={importSource.url}
+      onCancel={() => setImportSource(null)}
+      onImport={(draft) => {
+        setImportSource(null)
+        setView({ page: 'notes', initialDraft: draft })
+      }}
+    />}
   </div>
 }
 

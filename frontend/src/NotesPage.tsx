@@ -13,13 +13,19 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChange: (dirty: boolean, busy: boolean) => void; accountEmail: string }) {
+interface NotesPageProps {
+  onBlockChange: (dirty: boolean, busy: boolean) => void
+  accountEmail: string
+  initialDraft?: NoteInput
+}
+
+export default function NotesPage({ onBlockChange, accountEmail, initialDraft }: NotesPageProps) {
   const [notes, setNotes] = useState<Note[]>([])
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(() => initialDraft ? { ...blankDraft(), ...initialDraft } : null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(initialDraft ? '已载入草稿，编辑后点击「保存笔记」即可保存到当前账号。' : '')
   const [loadVersion, setLoadVersion] = useState(0)
   const [legacyCount, setLegacyCount] = useState<number | null>(null)
   const [legacyError, setLegacyError] = useState('')
@@ -59,7 +65,7 @@ export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChan
   }
 
   const save = async () => {
-    if (!draft || busy) return
+    if (!draft || busy || loading) return
     const title = draft.title.trim()
     if (!title) { setError('请输入笔记标题。'); return }
     setBusy(true)
@@ -150,10 +156,10 @@ export default function NotesPage({ onBlockChange, accountEmail }: { onBlockChan
           {draft ? <>
             <div className="note-editor-heading"><div><p className="eyebrow">{draft.id ? 'EDIT NOTE' : 'NEW NOTE'}</p><h2>{draft.id ? '编辑笔记' : '新建笔记'}</h2></div><span className="note-save-state">{busy ? '处理中…' : dirty ? '未保存' : draft.id ? '已保存' : '新笔记'}</span></div>
             <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
-            <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字" onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setNotice('') }} />
+            <input id="note-title" autoFocus={!!initialDraft} value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字" onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setNotice('') }} />
             <label htmlFor="note-content">正文 <span>支持 Markdown · {draft.content.length.toLocaleString('zh-CN')} / 1,000,000</span></label>
             <textarea id="note-content" value={draft.content} maxLength={1000000} disabled={busy} placeholder="从一个想法开始…" onChange={(event) => { setDraft({ ...draft, content: event.target.value }); setNotice('') }} />
-            <div className="note-editor-actions"><div><button className="note-primary" disabled={busy} onClick={save}>{busy ? '处理中…' : '保存笔记'}</button><button className="note-secondary" disabled={busy} onClick={exportMarkdown}>导出 Markdown</button></div>{draft.id && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}</div>
+            <div className="note-editor-actions"><div><button className="note-primary" disabled={busy || loading} onClick={save}>{busy ? '处理中…' : '保存笔记'}</button><button className="note-secondary" disabled={busy} onClick={exportMarkdown}>导出 Markdown</button></div>{draft.id && <button className="note-delete" disabled={busy} onClick={remove}>删除笔记</button>}</div>
           </> : <div className="note-editor-empty"><div className="empty-icon">✳</div><h2>让想法有处安放</h2><p>选择一篇笔记，或新建一篇开始记录。</p></div>}
         </section>
       </div>
