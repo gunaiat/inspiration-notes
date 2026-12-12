@@ -405,22 +405,16 @@ p {
   gap: 8px;
   flex-wrap: wrap;
 }
-.card-title h3 {
+.card-title strong {
   font-size: 13px;
   color: #40574a;
   margin: 0;
 }
-.card-title span {
-  font-size: 9px;
-  color: #a7b7aa;
-  background: #f4f7f3;
-  padding: 3px 6px;
-  border-radius: 4px;
-}
-.action-body p {
-  font-size: 11px;
+.action-description {
+  display: block;
+  font-size: 12px;
   line-height: 1.7;
-  color: #9aaba0;
+  color: #65796d;
   margin: 7px 0 0;
 }
 .text-button {
@@ -553,7 +547,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .notes-list-heading h2, .note-editor-heading h2 { font-size: 15px; margin: 0; }
 .notes-list-heading span, .note-save-state { color: #82998a; font-size: 11px; white-space: nowrap; }
 .notes-empty { padding: 16px 8px; font-size: 12px; line-height: 1.7; color: #7e9385; }
-.notes-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+.notes-list { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .note-list-item { display: grid; gap: 7px; width: 100%; padding: 12px 10px; background: transparent; border: 0; border-radius: 8px; text-align: left; cursor: pointer; }
 .note-list-item:hover, .note-list-item.selected { background: #edf5ed; }
 .note-list-item strong { font-size: 13px; color: #304d3d; overflow-wrap: anywhere; }
@@ -618,8 +612,94 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .task-item-content p { color: #405a4a; font-size: 13px; overflow-wrap: anywhere; margin: 10px 0 8px; }
 .task-item-content time { color: #8da095; font-size: 11px; }
 .task-status { color: #698575; background: #edf4ed; border-radius: 20px; font-size: 11px; padding: 5px 9px; }
+.task-actions, .import-actions { display: flex; flex-wrap: wrap; gap: 10px; flex-shrink: 0; }
 
+.transcript-dialog {
+  width: min(540px, 92vw);
+  max-height: 90dvh;
+  padding: clamp(18px, 4vw, 30px);
+  border: 1px solid #e5ede6;
+  border-radius: 18px;
+  color: #263a35;
+  box-shadow: 0 24px 80px #203e332e;
+}
+.transcript-dialog::backdrop { background: #1a30294d; }
+body:has(.transcript-dialog[open]) { overflow: hidden; }
+.import-heading, .import-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.import-heading h2 { margin: 0; font-size: 20px; }
+.import-close {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: #5a7165;
+  cursor: pointer;
+  font-size: 22px;
+  width: 32px;
+  height: 32px;
+  line-height: 1;
+}
+.import-close:hover { background: #edf5ed; }
+.import-help, .import-source { margin: 9px 0 0; font-size: 13px; color: #617568; line-height: 1.7; }
+.import-source { color: #315e4c; overflow-wrap: anywhere; }
+.import-picker {
+  width: 100%;
+  margin-top: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 30px 12px;
+  border-radius: 12px;
+  background: #f6faf5;
+  border: 1px dashed #a4c0ac;
+  color: #315e4c;
+  font-size: 14px;
+  cursor: pointer;
+}
+.import-picker > * { pointer-events: none; }
+.import-picker span { color: #617568; font-size: 12px; }
+.import-picker:hover, .import-picker.dragging { background: #eaf3ea; border-color: #568766; }
+.import-picker.has-file { flex-direction: row; padding: 14px; border-style: solid; text-align: left; }
+.import-picker.has-file strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-picker.has-file span { color: #315e4c; font-weight: 600; }
+.import-options { margin: 22px 0 10px; }
+.import-options h3 { font-size: 14px; margin: 0; }
+.import-options h3 span { font-weight: 400; font-size: 12px; color: #617568; margin-left: 5px; }
+.import-options label { font-size: 13px; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.import-options input { width: 16px; height: 16px; accent-color: #315e4c; }
+.import-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 30dvh;
+  overflow: auto;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid #dce8de;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.transcript-dialog .note-message { margin: 14px 0 0; }
+.import-actions { margin-top: 22px; justify-content: flex-end; }
+
+@media (max-width: 960px) {
+  .notes-layout { grid-template-columns: minmax(0, 1fr); }
+  .notes-list { max-height: 190px; overflow-y: auto; }
+  .note-editor { min-height: 0; padding: 20px; }
+  .note-editor-empty { min-height: 180px; }
+  .topbar { gap: 12px; }
+  .topbar > span { flex-shrink: 0; }
+}
 @media (max-width: 800px) {
+  .task-item { flex-direction: column; align-items: stretch; }
+  .task-actions { justify-content: flex-end; }
   .app-shell {
     grid-template-columns: 190px minmax(0, 1fr);
   }
@@ -646,14 +726,11 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
     margin-top: 30px;
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 680px) {
   .task-form-row { flex-wrap: wrap; }
   .task-form-row input { flex-basis: 100%; }
   .auth-card { padding: 26px 20px; }
   .account-menu span { max-width: 110px; }
-  .notes-layout { grid-template-columns: 1fr; }
-  .note-editor { min-height: 0; padding: 20px; }
-  .note-editor-empty { min-height: 180px; }
   .note-editor textarea { min-height: 200px; }
   .note-local-info { margin-top: -8px; }
   .app-shell {
