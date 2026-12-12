@@ -177,7 +177,7 @@ export default function AiNoteDialog({
     </section>}
     {status && (status.calls > 0 || remaining !== null) && <p className="ai-usage">
       当前账号累计调用 {count(status.calls)} 次{remaining !== null && `，剩余 ${count(remaining)} 次`}，已统计 {count(status.total_tokens)} Token
-      {status.calls > status.metered_calls && '（另有 ' + count(status.calls - status.metered_calls) + ' 次未返回用量）'}
+      {status.calls > status.metered_calls && '（其中 ' + count(status.calls - status.metered_calls) + ' 次用量缺失或不完整）'}
     </p>}
     <div className="import-actions ai-actions">
       <button type="button" className="note-secondary" disabled={busy} onClick={back}>返回导入</button>

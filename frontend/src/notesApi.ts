@@ -11,6 +11,15 @@ export interface NoteInput {
   content: string
 }
 
+export interface VideoSource {
+  title: string
+  url: string
+  transcript: string
+  duration: number
+  kind: 'captions' | 'asr' | 'legacy'
+  template_id: string
+}
+
 async function request<T>(accountEmail: string, path: string, options?: RequestInit): Promise<T> {
   let response: Response
   try {
@@ -45,6 +54,8 @@ const json = (method: string, input: object): RequestInit => ({
 })
 
 export const notesApi = {
+  source: (account: string, id: string, signal?: AbortSignal) =>
+    request<VideoSource | null>(account, '/api/notes/' + encodeURIComponent(id) + '/source', { signal, cache: 'no-store' }),
   list: (account: string, signal?: AbortSignal) => request<Note[]>(account, '/api/notes', { signal }),
   create: (account: string, input: NoteInput) => request<Note>(account, '/api/notes', json('POST', input)),
   update: (account: string, id: string, input: NoteInput, expectedUpdatedAt: string) => request<Note>(account, `/api/notes/${encodeURIComponent(id)}`, json('PUT', { ...input, expected_updated_at: expectedUpdatedAt })),

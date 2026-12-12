@@ -19,7 +19,7 @@ interface NotesPageProps {
   setOpened: (note?: Note | NoteInput) => void
   initialNoteId?: string
   history?: boolean
-  onGenerate: (url: string, templateId?: string) => void
+  onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
 const filters = { all: '全部', notes: '笔记', tasks: '任务记录', active: '进行中' } as const
@@ -149,7 +149,19 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     setOpened(note)
   }
 
+  async function regenerate(task: Task) {
+    if (!task.note_id) return onGenerate(task.url, task.template_id)
+    setBusy(true)
+    setError('')
+    try {
+      const source = await notesApi.source(accountEmail, task.note_id)
+      onGenerate(task.url, task.template_id, source?.transcript && source.url === task.url ? task.note_id : undefined)
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
+
   if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    onGenerate={onGenerate}
     onClose={() => setOpened()}
     onSaved={(note) => {
       setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
@@ -215,7 +227,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
               {note && <button className="note-primary" disabled={disabled} onClick={() => open(note)}>打开笔记</button>}
               {task && <>
                 {!running && <button className={note ? 'note-secondary' : 'note-primary'} disabled={disabled}
-                  onClick={() => onGenerate(task.url, task.template_id)}>
+                  onClick={() => regenerate(task)}>
                   {task.status === 'awaiting_integration' ? '选择笔记类型' : '重新生成'}
                 </button>}
                 <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>{running ? '取消任务' : '删除记录'}</button>

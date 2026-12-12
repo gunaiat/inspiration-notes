@@ -12,10 +12,11 @@ interface Props {
   isAdmin: boolean
   initialUrl?: string
   initialType?: string
+  initialSource?: string
   onOpen: (id: string) => void
   onImport: () => void
   onHistory: () => void
-  onTemplates: (url: string) => void
+  onTemplates: (url: string, source?: string) => void
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试。'
@@ -32,8 +33,10 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>
 }
 
-export default function VideoWorkspace({ account, isAdmin, initialUrl, initialType, onOpen, onImport, onHistory, onTemplates }: Props) {
+export default function VideoWorkspace({ account, isAdmin, initialUrl, initialType, initialSource, onOpen, onImport, onHistory, onTemplates }: Props) {
   const [url, setUrl] = useState(initialUrl ?? '')
+  const [reuse, setReuse] = useState(initialSource)
+  const source = url === initialUrl ? reuse : undefined
   const [selection, setSelection] = useState(initialType ?? 'course')
   const [templates, setTemplates] = useState<SavedTemplate[]>([])
   const [templateError, setTemplateError] = useState('')
@@ -54,7 +57,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const preset = videoTypes.find((type) => type.id === selection)
   const custom = templates.find((item) => item.id === selection)
   const exhausted = status?.call_limit != null && status.calls >= status.call_limit
-  const useAsr = allowAsr && !!status?.asr_configured
+  const useAsr = !source && allowAsr && !!status?.asr_configured
   const canGenerate = status?.configured && !statusError && !exhausted
 
   useEffect(() => {
@@ -124,6 +127,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       const created = await tasksApi.generate(account, {
         url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
         template: preset?.prompt ?? custom!.content, instructions, allow_asr: useAsr,
+        source_note_id: source,
       }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
@@ -160,20 +164,25 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         <label htmlFor="video-link" className="video-label">视频链接</label>
         <div className="video-link-box">
           <Icon name="link" size={21} />
-          <input id="video-link" ref={input} value={url} type="text" inputMode="url" required
+          <input id="video-link" ref={input} value={url} type="text" inputMode="url" required readOnly={!!source}
             placeholder="粘贴 B 站视频链接、分享文本或 BV 号"
             onChange={(event) => { setUrl(event.target.value); setError('') }}
             onPaste={(event) => {
+              if (source) return
               const text = event.clipboardData.getData('text')
               if (!text) return
               event.preventDefault()
               setUrl(extractVideoLink(text))
               setError('')
             }} />
-          {url && <button type="button" aria-label="清除链接" onClick={() => { setUrl(''); setError(''); input.current?.focus() }}>×</button>}
+          {url && <button type="button" aria-label="清除链接" onClick={() => { setReuse(undefined); setUrl(''); setError(''); input.current?.focus() }}>×</button>}
         </div>
+        {source && <div className="reuse-transcript">
+          <span><strong>复用已保存的原文</strong>　跳过解析和转写，生成另一篇笔记。原笔记会保留。</span>
+          <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>改为重新解析</button>
+        </div>}
         <div className="video-type-header"><span id="video-type-label" className="video-label">笔记类型</span>
-          <button className="text-button" type="button" onClick={() => onTemplates(url)}>管理模板 <Icon name="arrow" size={14} /></button>
+          <button className="text-button" type="button" onClick={() => onTemplates(url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
         </div>
         <div className="video-types" role="radiogroup" aria-labelledby="video-type-label">
           {videoTypes.map((type) => <label key={type.id} className="video-type" data-type={type.id}>
@@ -197,8 +206,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             <textarea rows={3} maxLength={2000} value={instructions} aria-label="补充要求"
               placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
           </details>
-          <label><input type="checkbox" checked={useAsr} disabled={!status?.asr_configured} onChange={(event) => setAllowAsr(event.target.checked)} />
-            {status && !status.asr_configured ? '仅支持公开字幕，自动转写需管理员配置百炼' : '无公开字幕时自动转写音频'}</label>
+          {!source && <label><input type="checkbox" checked={useAsr} disabled={!status?.asr_configured} onChange={(event) => setAllowAsr(event.target.checked)} />
+            {status && !status.asr_configured ? '仅支持公开字幕，自动转写需管理员配置百炼' : '无公开字幕时自动转写音频'}</label>}
         </div>
       </fieldset>
 
@@ -217,8 +226,9 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </div>}
         <div className="video-submit">
           <div>
-            <p>支持 B 站公开视频和分 P，最长 2 小时。生成后自动保存。</p>
-            {status?.configured && <p>将文字和生成要求发送至{status.personal ? status.provider_host : '百炼'}（{status.model}）。{useAsr && '无字幕时由百炼转写音频。'}服务可能计费。</p>}
+            <p>{!source && '支持 B 站公开视频和分 P，最长 2 小时。'}原文随笔记保存。长视频分段整理，计 1 次额度，模型服务可能多次计费。</p>
+            {status?.configured && <p>将文字和生成要求发送至{status.personal ? status.provider_host : '百炼'}（{status.model}）。{useAsr && '无字幕时由百炼转写音频。'}
+              <a href="/?page=models" target="_blank" rel="noopener">切换模型</a></p>}
           </div>
           <button className="note-primary" type="submit" disabled={submitting || !canGenerate || !url.trim() || (!preset && !custom)}>
             <Icon name="spark" size={19} />{submitting ? '正在提交…' : '生成笔记'}
@@ -239,6 +249,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
               if (item.note_id) onOpen(item.note_id)
               else if (isRunning(item) || busy) onHistory()
               else {
+                setReuse(undefined)
                 setUrl(item.url)
                 setSelection(item.template_id ?? 'course')
                 setError('')

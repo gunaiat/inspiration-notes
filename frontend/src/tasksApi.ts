@@ -27,6 +27,7 @@ export interface GenerateTaskInput {
   template: string
   instructions: string
   allow_asr: boolean
+  source_note_id?: string
 }
 
 export function isRunning(task: Task) {
@@ -63,10 +64,12 @@ async function request<T>(account: string, path: string, options: RequestInit, v
     throw new Error('无法连接服务。请刷新列表确认操作结果后再重试。')
   }
   if (!response.ok) {
+    if (path === '/generate' && response.status === 404) throw new Error('未找到原笔记，请检查笔记是否已删除。')
     if (response.status === 409) {
       const details = await response.json().catch(() => null)
       if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
       if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
+      if (details?.detail === 'Source unavailable') throw new Error('原文不可用或分 P 不匹配，请核对原笔记或选择重新解析。')
       throw new Error('任务正在处理或状态已变化，请刷新任务记录。')
     }
     throw new Error(httpErrors[response.status] ?? `请求失败（${response.status}），请稍后重试。`)
@@ -82,11 +85,11 @@ export const tasksApi = {
     request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask)),
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  generate: (account: string, { url, note_type, template_id, template, instructions, allow_asr }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, allow_asr, source_note_id }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, allow_asr }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, allow_asr, source_note_id }),
     }, isTask),
   cancel: (account: string, id: string) =>
     request(account, `/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, isTask),
