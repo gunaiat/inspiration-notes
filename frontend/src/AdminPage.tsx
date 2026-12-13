@@ -243,6 +243,10 @@ function Settings({ account, saved, onSave, pending, setPending, dirty, setDirty
             <input name="ai_model" defaultValue={saved.ai_model} required maxLength={128} placeholder="qwen-plus" />
           </label>
           <Secret name="ai_key" label="API Key" saved={saved.ai_key_set} />
+          <label className="admin-field">截图文字识别 · 视觉模型
+            <input name="vision_model" defaultValue={saved.vision_model} maxLength={128} placeholder="例如 qwen3-vl-plus" />
+            <small>留空关闭。使用上方百炼密钥，用户确认识别后每张图计 1 次额度。</small>
+          </label>
         </div>
         <div className="admin-test">
           <span>测试会调用一次已保存的模型，可能产生费用。</span>
