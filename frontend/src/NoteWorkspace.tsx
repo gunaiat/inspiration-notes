@@ -7,6 +7,7 @@ const VideoReader = lazy(() => import('./VideoReader'))
 interface Props {
   accountEmail: string
   initial: Note | NoteInput
+  frameWarning?: string
   onBlockChange: (dirty: boolean, busy: boolean) => void
   onClose: () => void
   onSaved: (note: Note) => void
@@ -14,7 +15,7 @@ interface Props {
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
+export default function NoteWorkspace({ accountEmail, initial, frameWarning, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -130,7 +131,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
       </div>
     </header>
     {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
-      <VideoReader id={noteId} title={draft.title} content={draft.content} source={source}
+      <VideoReader id={noteId} title={draft.title} content={draft.content} source={source} account={accountEmail} onSource={setSource}
+        frameWarning={frameWarning}
         onGenerate={() => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
           onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)

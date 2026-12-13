@@ -18,6 +18,8 @@ export interface VideoSource {
   duration: number
   kind: 'captions' | 'asr' | 'legacy'
   template_id: string
+  version: number
+  precise: boolean
 }
 
 async function request<T>(accountEmail: string, path: string, options?: RequestInit): Promise<T> {
@@ -38,8 +40,10 @@ async function request<T>(accountEmail: string, path: string, options?: RequestI
       if (details && typeof details === 'object' && 'detail' in details && details.detail === 'Account changed') {
         throw new Error('当前账号已在其他页面切换。草稿仍保留，请先导出或复制，再退出并重新登录。')
       }
+      if (path.endsWith('/source')) throw new Error('原文已在其他页面修改。请复制当前内容，重开笔记后再校对。')
       throw new Error('这篇笔记已在其他页面修改。当前草稿仍保留，请先复制内容，再刷新页面查看最新版本。')
     }
+    if (response.status === 422 && path.endsWith('/source')) throw new Error('请填写一条不含时间戳的字幕，原文总长不能超过 24 万字。')
     if (response.status === 422) throw new Error('笔记内容无效，请检查标题和正文长度。')
     throw new Error(`请求失败（${response.status}），请稍后重试。`)
   }
@@ -54,6 +58,9 @@ const json = (method: string, input: object): RequestInit => ({
 })
 
 export const notesApi = {
+  correct: (account: string, id: string, version: number, index: number, text: string) =>
+    request<VideoSource>(account, '/api/notes/' + encodeURIComponent(id) + '/source',
+      json('PATCH', { expected_version: version, index, text })),
   source: (account: string, id: string, signal?: AbortSignal) =>
     request<VideoSource | null>(account, '/api/notes/' + encodeURIComponent(id) + '/source', { signal, cache: 'no-store' }),
   list: (account: string, signal?: AbortSignal) => request<Note[]>(account, '/api/notes', { signal }),

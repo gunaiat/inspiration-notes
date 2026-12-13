@@ -1,7 +1,7 @@
 """Stream a note's public Bilibili MP4. Never expose or persist the CDN URL."""
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 import re
 import time
@@ -150,9 +150,11 @@ class _Playback(StreamingResponse):
         self.key = key
         self.byte_range = byte_range
 
-    async def _prepare(self, resources: AsyncExitStack) -> None:
+    async def _prepare(self, resources: AsyncExitStack, *, max_bytes: int | None = None) -> None:
         client = await resources.enter_async_context(httpx.AsyncHTTPTransport(trust_env=False))
         media = await _media(client, self.key)
+        if max_bytes is not None and media.size > max_bytes:
+            raise HTTPException(413, "Video too large")
         start, end = 0, media.size - 1
         # Never forward browser headers, cookies, or a synthetic Referer to the CDN.
         headers = {"User-Agent": bilibili.HEADERS["User-Agent"], "Accept-Encoding": "identity"}
@@ -211,6 +213,15 @@ class _Playback(StreamingResponse):
         finally:
             with anyio.CancelScope(shield=True):
                 await resources.aclose()
+
+
+@asynccontextmanager
+async def public_video(owner_id: str, note_id: str, source: note_sources.Source, *, max_bytes: int):
+    """Read the same validated MP4 for local frame analysis, without exposing its URL."""
+    async with AsyncExitStack() as resources:
+        response = _Playback((owner_id, note_id, source.url, source.duration), None)
+        await response._prepare(resources, max_bytes=max_bytes)
+        yield response.body_iterator
 
 
 @router.get("/{note_id}/playback", response_class=StreamingResponse)

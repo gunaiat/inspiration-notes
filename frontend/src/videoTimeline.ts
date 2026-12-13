@@ -37,6 +37,13 @@ export function timedCues(text: string) {
   return cues.sort((a, b) => a.seconds - b.seconds)
 }
 
+// Keep the original indices when filtering. A time alone is not a unique caption identifier.
+export function matchingCues(cues: Cue[], query: string) {
+  const needle = query.trim().toLowerCase()
+  return cues.flatMap((cue, index) => !needle || cue.text.toLowerCase().includes(needle)
+    || formatTime(cue.seconds).includes(needle) ? [{ ...cue, index }] : [])
+}
+
 // Return the last cue reached, including duplicate starts from subtitle tracks.
 export function activeCue(cues: readonly { seconds: number }[], time: number) {
   let low = 0

@@ -65,21 +65,30 @@ def start_call(owner_id: str) -> None:
     # Commit before contacting the provider, never holding the lock during a stream.
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        ensure_tables(db)
-        row = _account(db, owner_id)
-        if row["call_limit"] is not None and row["calls"] >= row["call_limit"]:
-            raise HTTPException(status_code=429, detail="已达到账号的 AI 累计调用上限。")
-        db.execute(
-            "INSERT INTO ai_usage (owner_id, calls) VALUES (?, 1) "
-            "ON CONFLICT(owner_id) DO UPDATE SET calls = calls + 1", (owner_id,)
-        )
+        start_call_in(db, owner_id)
+
+
+def start_call_in(db: sqlite3.Connection, owner_id: str) -> None:
+    """Reserve one quota slot within the caller's write transaction."""
+    ensure_tables(db)
+    row = _account(db, owner_id)
+    if row["call_limit"] is not None and row["calls"] >= row["call_limit"]:
+        raise HTTPException(status_code=429, detail="已达到账号的 AI 累计调用上限。")
+    db.execute(
+        "INSERT INTO ai_usage (owner_id, calls) VALUES (?, 1) "
+        "ON CONFLICT(owner_id) DO UPDATE SET calls = calls + 1", (owner_id,)
+    )
 
 
 def record_tokens(owner_id: str, usage: dict[str, int], *, complete: bool = True) -> None:
     with closing(connect()) as db, db:
-        db.execute(
-            """UPDATE ai_usage SET metered_calls = metered_calls + ?,
-                prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?,
-                total_tokens = total_tokens + ? WHERE owner_id = ?""",
-            (int(complete), usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], owner_id),
-        )
+        record_tokens_in(db, owner_id, usage, complete=complete)
+
+
+def record_tokens_in(db: sqlite3.Connection, owner_id: str, usage: dict[str, int], *, complete: bool) -> None:
+    db.execute(
+        """UPDATE ai_usage SET metered_calls = metered_calls + ?,
+            prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?,
+            total_tokens = total_tokens + ? WHERE owner_id = ?""",
+        (int(complete), usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], owner_id),
+    )

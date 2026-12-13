@@ -3,6 +3,7 @@ export interface AdminSettings {
   registration_enabled: boolean
   upload_limit_mb: number
   ai_model: string
+  vision_model: string
   ai_key_set: boolean
   mail_backend: 'console' | 'smtp' | 'disabled'
   smtp_host: string
@@ -115,7 +116,7 @@ function settings(data: unknown): AdminSettings {
   if (!record(data) || 'ai_key' in data || 'smtp_password' in data
     || !count(data.version) || typeof data.registration_enabled !== 'boolean'
     || !count(data.upload_limit_mb) || data.upload_limit_mb < 1 || data.upload_limit_mb > 4
-    || typeof data.ai_model !== 'string' || typeof data.ai_key_set !== 'boolean'
+    || typeof data.ai_model !== 'string' || typeof data.vision_model !== 'string' || typeof data.ai_key_set !== 'boolean'
     || (data.mail_backend !== 'console' && data.mail_backend !== 'smtp' && data.mail_backend !== 'disabled')
     || typeof data.smtp_host !== 'string' || !count(data.smtp_port) || data.smtp_port < 1 || data.smtp_port > 65535
     || (data.smtp_security !== 'ssl' && data.smtp_security !== 'starttls')
@@ -123,7 +124,7 @@ function settings(data: unknown): AdminSettings {
     || typeof data.smtp_password_set !== 'boolean') throw new AdminError(invalidResponse)
   return {
     version: data.version, registration_enabled: data.registration_enabled, upload_limit_mb: data.upload_limit_mb,
-    ai_model: data.ai_model, ai_key_set: data.ai_key_set, mail_backend: data.mail_backend,
+    ai_model: data.ai_model, vision_model: data.vision_model, ai_key_set: data.ai_key_set, mail_backend: data.mail_backend,
     smtp_host: data.smtp_host, smtp_port: data.smtp_port, smtp_security: data.smtp_security, smtp_from: data.smtp_from,
     smtp_username: data.smtp_username, smtp_password_set: data.smtp_password_set,
   }
@@ -138,6 +139,7 @@ function settingsUpdate(saved: AdminSettings, fields: FormData) {
     registration_enabled: fields.has('registration_enabled'),
     upload_limit_mb: Number(value('upload_limit_mb')),
     ai_model: value('ai_model').trim(), ai_key: secret('ai_key'),
+    vision_model: value('vision_model').trim(),
     mail_backend: value('mail_backend'),
     smtp_host: value('smtp_host').trim(), smtp_port: Number(value('smtp_port')),
     smtp_security: value('smtp_security'), smtp_from: value('smtp_from').trim(),
@@ -148,6 +150,9 @@ function settingsUpdate(saved: AdminSettings, fields: FormData) {
   }
   if (input.ai_key && !/^[!-~]{1,512}$/.test(input.ai_key)) {
     throw new AdminError('请检查百炼 API Key，确保没有空格或换行。')
+  }
+  if (input.vision_model && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(input.vision_model)) {
+    throw new AdminError('请填写有效的视觉模型名称，留空可关闭识别。')
   }
   if (input.smtp_host && !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(input.smtp_host)) {
     throw new AdminError('SMTP 服务器请填写主机名或 IP 地址，端口单独填写。')

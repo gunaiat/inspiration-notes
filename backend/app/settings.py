@@ -55,6 +55,7 @@ class _PublicFields(BaseModel):
     registration_enabled: bool
     upload_limit_mb: int = Field(ge=1, le=4)
     ai_model: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+    vision_model: str = Field(default="", max_length=128, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$")
     mail_backend: Literal["console", "smtp", "disabled"]
     smtp_host: str = Field(max_length=253)
     smtp_port: int = Field(ge=1, le=65535)
@@ -109,7 +110,8 @@ def _environment() -> Settings:
 
 
 def local_cipher(
-    db: sqlite3.Connection, *, suffix: Literal[".settings.key", ".models.key"] = ".settings.key", create: bool = False
+    db: sqlite3.Connection, *, suffix: Literal[".settings.key", ".models.key", ".jobs.key"] = ".settings.key",
+    create: bool = False,
 ) -> Fernet:
     path = Path(db.execute("PRAGMA database_list").fetchone()["file"] + suffix)
     try:
@@ -160,6 +162,11 @@ def ai_configuration() -> tuple[str, str]:
     return config.ai_key, config.ai_model
 
 
+def vision_configuration() -> tuple[str, str]:
+    config = _load()
+    return config.ai_key, config.vision_model
+
+
 def _merge(current: Settings, update: Settings) -> Settings:
     if update.version != current.version:
         raise HTTPException(409, "配置已在其他页面修改，请刷新后重试。")
@@ -169,6 +176,8 @@ def _merge(current: Settings, update: Settings) -> Settings:
         update.smtp_password = current.smtp_password
     if "ai_key" not in update.model_fields_set:
         update.ai_key = current.ai_key
+    if "vision_model" not in update.model_fields_set:
+        update.vision_model = current.vision_model
     if update.ai_key and not re.fullmatch(r"[!-~]+", update.ai_key):
         raise HTTPException(422, "请检查百炼 API Key 格式。")
     if update.smtp_host and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", update.smtp_host):

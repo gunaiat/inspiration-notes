@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { aiApi, type AiStatus } from './aiApi'
-import { isRunning, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
 import { templatesApi, type SavedTemplate } from './templatesApi'
 import { templateOptions } from './noteTemplates'
 import { videoIcons, videoTypes } from './videoTypes'
@@ -42,6 +42,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const [templateError, setTemplateError] = useState('')
   const [instructions, setInstructions] = useState('')
   const [allowAsr, setAllowAsr] = useState(true)
+  const [precise, setPrecise] = useState(false)
+  const [illustrate, setIllustrate] = useState(false)
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [checking, setChecking] = useState(0)
   const [statusError, setStatusError] = useState('')
@@ -127,7 +129,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       const created = await tasksApi.generate(account, {
         url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
         template: preset?.prompt ?? custom!.content, instructions, allow_asr: useAsr,
-        source_note_id: source,
+        source_note_id: source, precise_asr: useAsr && precise, auto_frames: illustrate,
       }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
@@ -138,6 +140,18 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       setSubmitting(false)
       setRefresh((n) => n + 1)
     }
+  }
+
+  async function resume(task: Task) {
+    if (busy || !confirmResume()) return
+    setSubmitting(true)
+    setError('')
+    try {
+      const updated = await tasksApi.resume(account, task.id)
+      submitted.current = updated.id
+      setTasks((items) => [updated, ...items.filter((t) => t.id !== updated.id)])
+    } catch (err) { setError(message(err)) }
+    finally { setSubmitting(false); setRefresh((n) => n + 1) }
   }
 
   async function stop() {
@@ -208,13 +222,22 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           </details>
           {!source && <label><input type="checkbox" checked={useAsr} disabled={!status?.asr_configured} onChange={(event) => setAllowAsr(event.target.checked)} />
             {status && !status.asr_configured ? '仅支持公开字幕，自动转写需管理员配置百炼' : '无公开字幕时自动转写音频'}</label>}
+          {useAsr && <label><input type="checkbox" checked={precise} onChange={(e) => setPrecise(e.target.checked)} />
+            句级时间戳</label>}
+          <label><input type="checkbox" checked={illustrate} onChange={(e) => setIllustrate(e.target.checked)} />
+            生成图文笔记</label>
         </div>
+        {useAsr && <p className="asr-method">{precise
+          ? '使用百炼 qwen-audio-3.1-asr-flash 返回的句子起点，需开通模型权限，费用可能不同。'
+          : '普通转写约 3 分钟一个时间点。需要逐句跳转时，可勾选「句级时间戳」。'}</p>}
+        {illustrate && <p className="asr-method">临时下载视频（限 512 MiB），在本机筛选最多 12 张截图。无法提取时仍保留正文。</p>}
       </fieldset>
 
       {active ? <div className="video-progress" role="status">
         <span className="video-spinner" aria-hidden="true" /><div>
           <strong>{active.title ?? active.note_type}</strong>
           <p>{active.message ?? taskStatusNames[active.status]}，可在「我的笔记」中查看进度。</p>
+          <p>{taskMetrics(active)}</p>
         </div>
         <button type="button" disabled={submitting} className="note-secondary" onClick={stop}>停止</button>
       </div> : <>
@@ -248,6 +271,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             <button key={item.id} type="button" onClick={() => {
               if (item.note_id) onOpen(item.note_id)
               else if (isRunning(item) || busy) onHistory()
+              else if (item.resumable) void resume(item)
               else {
                 setReuse(undefined)
                 setUrl(item.url)
@@ -258,7 +282,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             }}>
               <Icon name={item.template_id && videoIcons[item.template_id] ? item.template_id : 'link'} />
               <span>{item.title || item.url}</span><small>{item.note_type}</small>
-              <small data-state={item.status}>{item.status === 'completed' && !item.note_id ? '笔记已删除' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
+              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.status === 'completed' && !item.note_id ? '笔记已删除' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
             </button>)}</div>}
     </section>
   </div>

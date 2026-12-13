@@ -1,6 +1,10 @@
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Markdown from 'react-markdown'
+import type { Root } from 'hast'
+import type { Frame } from './framesApi'
+import { placeFrames } from './framePlacement'
+import { FrameFigure } from './FramePanel'
 import remarkGfm from 'remark-gfm'
 import { playbackLinks } from './videoLink'
 import { activeCue, linkedTime, readProgress, savePosition } from './videoTimeline'
@@ -9,12 +13,21 @@ import './reader.css'
 // Changes to the current section should never re-parse the Markdown.
 interface BodyProps {
   content: string
+  noteId?: string
+  frames?: Frame[]
   source?: string
   seek?: (seconds: number) => void
 }
 
-const NoteBody = memo(function NoteBody({ content, source, seek }: BodyProps) {
-  return <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
+const NoteBody = memo(function NoteBody({ content, source, seek, noteId, frames }: BodyProps) {
+  const figures = () => (root: Root) => {
+    if (source && frames?.length) placeFrames(root, source, frames)
+  }
+  return <Markdown skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={[figures]} components={{
+    figure: ({ id }) => {
+      const frame = frames?.find((item) => item.id === id)
+      return frame && noteId && seek ? <FrameFigure id={noteId} frame={frame} seek={seek} /> : null
+    },
     img: ({ alt }) => <span>{alt}</span>,
     a: ({ href, children }) => {
       const seconds = source && linkedTime(source, href)
@@ -69,12 +82,11 @@ function sectionAt(scroll: HTMLElement, sections: Section[], offset: number) {
 
 interface ReaderProps extends BodyProps {
   title: string
-  noteId?: string
   time?: number
   rail?: HTMLElement | null
 }
 
-export default function NoteReader({ title, content, noteId, source, time, seek, rail }: ReaderProps) {
+export default function NoteReader({ title, content, noteId, source, time, seek, rail, frames }: ReaderProps) {
   const article = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -158,7 +170,7 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
       observer.disconnect()
       scroll.removeEventListener('scroll', trackSection)
     }
-  }, [title, content, source, rail])
+  }, [title, content, source, rail, frames])
 
   useLayoutEffect(() => {
     const markers = timeline.current
@@ -167,7 +179,7 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     if (!cue) return
     cue.button.setAttribute('aria-current', 'time')
     return () => cue.button.removeAttribute('aria-current')
-  }, [time, content, source, rail])
+  }, [time, content, source, rail, frames])
 
   useLayoutEffect(() => {
     const panel = list.current
@@ -228,7 +240,7 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     {rail ? createPortal(toc, rail) : toc}
     <article className="note-reader" ref={article}>
       <h2>{title}</h2>
-      <NoteBody content={content} source={source} seek={seek} />
+      <NoteBody content={content} source={source} seek={seek} frames={frames} noteId={noteId} />
       {!content.trim() && <p className="notes-empty">这篇笔记还没有正文。</p>}
     </article>
   </div>

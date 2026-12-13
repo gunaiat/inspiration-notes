@@ -25,7 +25,7 @@
 }
 .study-tabs { margin-right: auto; padding: 3px; border-radius: 9px; background: #eff4ef; gap: 1px; }
 .study-tabs button {
-  padding: 7px 14px;
+  padding: 7px 11px;
   border-radius: 6px;
   background: none;
   border: none;
@@ -86,9 +86,19 @@
 .source-text header { margin: 16px 6% 10px; justify-content: space-between; flex-wrap: wrap; font-size: 12px; color: #607665; }
 .source-text label { display: flex; align-items: center; gap: 3px; cursor: pointer; }
 .source-text input { accent-color: #356448; }
+.source-text li { display: flex; align-items: baseline; gap: 5px; }
+.source-text .cue-edit { flex: none; padding: 9px 5px; color: #537862; font-size: 12px; }
+.source-text .cue-edit:hover { text-decoration: underline; }
+.source-text mark { background: #ffe5a6; color: #543b12; border-radius: 3px; }
+.source-text input[type=search] {
+  flex: 1; min-width: 11em; width: 100%; border: 1px solid #dce6de; border-radius: 8px;
+  padding: 8px 12px; font: inherit; color: #284731; background: #fafcf9;
+}
+.source-text input[type=search]:focus { outline: 2px solid #699b7b; }
 .source-text > div { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .source-text ol { padding: 0 4% 60px; margin: auto; max-width: 840px; list-style: none; }
-.source-text button {
+.source-text .cue-jump {
+  min-width: 0;
   background: none;
   cursor: pointer;
   display: grid;
@@ -121,13 +131,13 @@
   vertical-align: middle;
 }
 .source-text time { margin-top: 2px; }
-.source-text button:hover { background: #f5f8f4; }
-.source-text button[aria-current] { background: #ebf4ec; }
-.source-text [aria-current] time, .note-time:hover, .note-time[aria-current] { background: #34644c; color: white; }
+.source-text .cue-jump:hover { background: #f5f8f4; }
+.source-text .cue-jump[aria-current] { background: #ebf4ec; }
+.source-text .cue-jump[aria-current] time, .note-time:hover, .note-time[aria-current] { background: #34644c; color: white; }
 .source-missing { padding: 30px 6%; font-size: 14px; color: #466050; line-height: 1.9; }
 @media (max-width: 680px) {
   .study-controls { padding: 8px 12px; gap: 9px; }
   .study-controls .text-button, .study-tabs button { font-size: 12px; }
-  .study-tabs button { padding-inline: 8px; }
-  .source-text button { padding: 9px; gap: 10px; font-size: 14px; }
+  .study-tabs button { padding-inline: 7px; }
+  .source-text .cue-jump { padding: 9px; gap: 10px; font-size: 14px; }
 }

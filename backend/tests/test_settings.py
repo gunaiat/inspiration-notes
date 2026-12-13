@@ -17,7 +17,7 @@ ACCOUNT = {"X-Expected-Account": "alice@example.com"}
 KEY = "test-private-bailian-key"
 PASSWORD = "test-private-smtp-password"
 DEFAULTS = {
-    "version": 0, "registration_enabled": True, "upload_limit_mb": 4, "ai_model": "qwen-plus",
+    "version": 0, "registration_enabled": True, "upload_limit_mb": 4, "ai_model": "qwen-plus", "vision_model": "",
     "mail_backend": "disabled", "smtp_host": "", "smtp_port": 587, "smtp_security": "starttls",
     "smtp_from": "", "smtp_username": "",
 }
@@ -63,6 +63,17 @@ def test_only_local_current_admin_can_read_change_or_test(admin, clients):
     assert admin.get(URL, headers=ACCOUNT).json() == {**DEFAULTS, "ai_key_set": False, "smtp_password_set": False}
     for test in ("test-smtp", "test-ai"):
         assert admin.post(f"{URL}/{test}", headers=ACCOUNT).status_code == 422
+
+
+def test_vision_model_is_opt_in_and_kept_on_older_client_updates(admin):
+    assert settings.vision_configuration() == ("", "")
+    result = admin.put(URL, headers=ACCOUNT, json={**SAVED, "vision_model": "qwen3-vl-plus"})
+    assert result.status_code == 200 and result.json()["vision_model"] == "qwen3-vl-plus"
+    assert settings.vision_configuration() == (KEY, "qwen3-vl-plus")
+    old = {**SAVED, "version": 1}
+    del old["vision_model"]
+    assert admin.put(URL, headers=ACCOUNT, json=old).json()["vision_model"] == "qwen3-vl-plus"
+    assert admin.put(URL, headers=ACCOUNT, json={**SAVED, "version": 2}).json()["vision_model"] == ""
 
 
 def test_encryption_versioning_audit_and_key_loss(admin):
@@ -128,7 +139,7 @@ def test_invalid_payloads_never_echo_credentials(admin):
     for change in (
         {"upload_limit_mb": 5}, {"upload_limit_mb": True}, {"smtp_port": 0}, {"smtp_security": "plain"},
         {"smtp_username": ""}, {"smtp_from": "invalid"}, {"smtp_host": "smtp://server"},
-        {"ai_key": None}, {"ai_model": "https://example.com/"}, {"endpoint": "https://example.com"},
+        {"ai_key": None}, {"ai_model": "https://example.com/"}, {"vision_model": "bad/id"}, {"endpoint": "https://example.com"},
         {"smtp_password": PASSWORD + "\n"}, {"ai_key": KEY + "\r\n"},
     ):
         response = admin.put(URL, headers=ACCOUNT, json={**SAVED, **change})
