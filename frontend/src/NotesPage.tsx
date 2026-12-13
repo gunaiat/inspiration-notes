@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
-import { isRunning, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
 import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
 import NoteWorkspace from './NoteWorkspace'
 import './library.css'
@@ -103,17 +103,20 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     setLoadVersion((n) => n + 1)
   }
 
-  async function changeTask(task: Task) {
+  async function changeTask(task: Task, resume = false) {
     const cancel = isRunning(task)
-    if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。' : '确定删除这条任务记录吗？已生成的笔记会保留。')) return
+    if (resume) {
+      if (!confirmResume()) return
+    } else if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。'
+      : task.resumable ? '删除这条任务记录后，已保存的进度也会删除，无法继续。确定删除吗？' : '确定删除这条任务记录吗？已生成的笔记会保留。')) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      if (cancel) {
-        const updated = await tasksApi.cancel(accountEmail, task.id)
+      if (cancel || resume) {
+        const updated = await (resume ? tasksApi.resume : tasksApi.cancel)(accountEmail, task.id)
         setTasks((items) => items.map((item) => item.id === updated.id ? updated : item))
-        setNotice('任务' + taskStatusNames[updated.status] + '。')
+        setNotice(resume ? '正在从上次保存的进度继续。' : '任务' + taskStatusNames[updated.status] + '。')
       } else {
         await tasksApi.remove(accountEmail, task.id)
         setTasks((items) => items.filter((item) => item.id !== task.id))
@@ -160,7 +163,9 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     finally { setBusy(false) }
   }
 
+  const taskMessage = opened && 'id' in opened ? tasks.find((task) => task.note_id === opened.id)?.message : undefined
   if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    frameWarning={taskMessage?.startsWith('正文已保存') ? taskMessage : undefined}
     onGenerate={onGenerate}
     onClose={() => setOpened()}
     onSaved={(note) => {
@@ -222,11 +227,15 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
               <h2>{note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}</h2>
               {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}
               {task?.title && <p title={task.url}>{task.url}</p>}
+              {note && task?.message?.startsWith('正文已保存') && <p className="library-message">{task.message}</p>}
+              {task && taskMetrics(task) && <p className="library-message">{taskMetrics(task)}</p>}
             </div>
             <div className="library-actions">
               {note && <button className="note-primary" disabled={disabled} onClick={() => open(note)}>打开笔记</button>}
               {task && <>
-                {!running && <button className={note ? 'note-secondary' : 'note-primary'} disabled={disabled}
+                {task.resumable && !running && <button className="note-primary" disabled={disabled || counts.active > 0}
+                  onClick={() => changeTask(task, true)}>继续生成</button>}
+                {!running && <button className={note || task.resumable ? 'note-secondary' : 'note-primary'} disabled={disabled}
                   onClick={() => regenerate(task)}>
                   {task.status === 'awaiting_integration' ? '选择笔记类型' : '重新生成'}
                 </button>}

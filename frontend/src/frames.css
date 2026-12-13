@@ -1,0 +1,62 @@
+.capture-now, .frame-result {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: none;
+  border-radius: 7px; font-size: 12px; color: #275d43; background: #e5efe6; padding: 6px 10px; cursor: pointer;
+}
+.capture-now:hover, .frame-result:hover { background: #d9e9dd; }
+.capture-now:disabled { opacity: .6; cursor: default; }
+.frame-result { margin-top: 6px; line-height: 1.6; }
+.frame-warning {
+  display: block; margin: 16px 6% 0; padding: 10px 14px; background: #fff8e9; color: #7c5327;
+  font-size: 13px; border: 0; border-radius: 8px; text-align: left; line-height: 1.7; cursor: pointer;
+}
+.study-dialog {
+  width: min(480px, 90vw); max-height: 90dvh; border: 1px solid #dce6db; padding: 24px;
+  border-radius: 14px; color: #264938; background: white; box-shadow: 0 18px 80px #052b2329;
+}
+.study-dialog::backdrop { background: #0b211aa6; }
+.study-dialog h3 { margin: 0 0 16px; font-size: 18px; }
+.study-dialog p { font-size: 13px; line-height: 1.75; color: #566e5e; }
+.study-dialog textarea {
+  display: block; resize: vertical; width: 100%; max-height: 55dvh; padding: 12px;
+  border-radius: 8px; border: 1px solid #c7d7cc; outline-color: #6d9781;
+  color: #20382c; font: inherit; line-height: 1.8;
+}
+.study-dialog footer, .frame-large header, .frame-panel header, .video-figure figcaption {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.study-dialog footer { justify-content: flex-end; margin-top: 16px; }
+.frame-panel { height: 100%; overflow: auto; padding: 18px 6% 8vh; }
+.frame-panel > * { max-width: 780px; margin-inline: auto; }
+.frame-panel header strong { margin-right: auto; color: #3c5e4d; font-size: 14px; }
+.frame-panel p, .frame-empty { color: #607267; font-size: 13px; line-height: 1.8; }
+.frame-panel .frames-saved { color: #26663c; }
+.frame-empty { padding: 40px 10%; text-align: center; background: #f7faf7; border: 1px dashed #ccddd0; border-radius: 12px; }
+.frame-panel .note-error, .study-dialog .note-error { color: #923528; }
+.video-figure {
+  margin: 20px auto 26px; border: 1px solid #dce6de; background: #fbfcfa;
+  border-radius: 12px; overflow: hidden; break-inside: avoid;
+}
+.frame-preview { display: block; cursor: zoom-in; width: 100%; border: none; padding: 0; background: #15291e; }
+.frame-preview img { width: 100%; aspect-ratio: 16 / 9; max-height: 50dvh; object-fit: contain; display: block; }
+.video-figure figcaption { color: #5e7767; font-size: 12px; padding: 10px 14px; }
+.video-figure figcaption span { margin-right: auto; }
+.video-figure figcaption .note-time { padding: 3px 8px; }
+.frame-panel .text-button { font-size: 13px; }
+.frame-panel .frame-delete { color: #9a473a; }
+.frame-ocr { padding: 12px 16px; font-size: 14px; line-height: 1.75; border-top: 1px solid #e5ece5; }
+.frame-ocr summary { cursor: pointer; color: #54715c; font-size: 12px; }
+.frame-ocr div { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 9px; }
+.frame-large { width: fit-content; max-width: 96vw; padding: 12px; }
+.frame-large header { justify-content: space-between; margin-bottom: 8px; }
+.frame-large img { display: block; width: auto; max-width: 90vw; max-height: 77dvh; object-fit: contain; }
+@media (max-width: 680px) {
+  .study-controls .study-tabs { flex: 1 1 100%; }
+  .study-controls .study-tabs button { flex: 1; }
+  .study-controls > .text-button:last-child { margin-left: auto; }
+  .source-text header { margin: 10px 4%; gap: 9px; }
+  .frame-panel { padding-inline: 4%; }
+  .video-figure figcaption { gap: 6px; padding-inline: 9px; }
+}
+@media (max-height: 580px) {
+  .study-side:not(:has(.study-outline)) .study-player { height: 21dvh; }
+}
