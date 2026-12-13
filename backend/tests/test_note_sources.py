@@ -51,7 +51,7 @@ def test_source_survives_edits_and_task_deletion_until_note_is_deleted(clients):
     assert response.headers["Cache-Control"] == "no-store" and response.json() == expected
     metadata = note_sources.get(owner, note.id, include_transcript=False)
     assert metadata.model_dump() == {**expected, "transcript": ""}
-    assert alice.get("/api/notes").json() == [note.model_dump()]
+    assert alice.get("/api/notes").json() == [note.model_dump(exclude_none=True)]
     with closing(connect()) as db:
         data = "\n".join(db.iterdump())
         assert "private-tracker" not in data and "private-token" not in data
@@ -171,7 +171,7 @@ def test_edit_one_cue_keeps_time_and_note_body_and_rejects_stale_or_foreign_writ
     assert res.headers["Cache-Control"] == "no-store"
     assert alice.patch(path, json=payload, headers=ALICE).status_code == 409
     assert note_sources.get(owner, note.id).model_dump() == expected
-    assert alice.get(f"/api/notes/{note.id}").json() == note.model_dump()
+    assert alice.get(f"/api/notes/{note.id}").json() == note.model_dump(exclude_none=True)
     res = alice.patch(path, json={**payload, "index": 2, "expected_version": 1}, headers=ALICE)
     assert res.json()["transcript"] == "[00:00:23] 校正结果\n[00:00:03] 同秒\n[00:00:03] 校正结果"
 

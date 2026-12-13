@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator
 
-from app import timestamps
+from app import model_http, timestamps
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
@@ -29,7 +29,19 @@ class NoteUpdate(NoteInput):
     expected_updated_at: str = Field(min_length=1, max_length=64, strict=True)
 
 
-class Note(NoteInput):
+class NoteCreate(NoteInput):
+    # Optional provenance for imported AI drafts. Never used for cache eligibility.
+    model: str | None = None
+
+    @field_validator("model")
+    @classmethod
+    def valid_model(cls, value: str | None) -> str | None:
+        if value is not None and not model_http.valid_model_id(value):
+            raise ValueError("Invalid model")
+        return value
+
+
+class Note(NoteCreate):
     id: str
     created_at: str
     updated_at: str
@@ -43,7 +55,7 @@ def _connect() -> sqlite3.Connection:
     # not race to add the column. Existing rows stay unclaimed until import.
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(notes)")}
-        if "owner_id" not in columns:
+        if not {"owner_id", "model"} <= columns:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 connection.execute(
@@ -53,12 +65,15 @@ def _connect() -> sqlite3.Connection:
                         content TEXT NOT NULL,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
-                        owner_id TEXT
+                        owner_id TEXT,
+                        model TEXT
                     )"""
                 )
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(notes)")}
                 if "owner_id" not in columns:
                     connection.execute("ALTER TABLE notes ADD COLUMN owner_id TEXT")
+                if "model" not in columns:
+                    connection.execute("ALTER TABLE notes ADD COLUMN model TEXT")
     except Exception:
         connection.close()
         raise
@@ -67,7 +82,7 @@ def _connect() -> sqlite3.Connection:
 
 def _get_note(connection: sqlite3.Connection, note_id: str, owner_id: str) -> Note:
     row = connection.execute(
-        "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ? AND owner_id = ?",
+        "SELECT id, title, content, created_at, updated_at, model FROM notes WHERE id = ? AND owner_id = ?",
         (note_id, owner_id),
     ).fetchone()
     if row is None:
@@ -75,28 +90,28 @@ def _get_note(connection: sqlite3.Connection, note_id: str, owner_id: str) -> No
     return Note(**dict(row))
 
 
-@router.get("", response_model=list[Note])
+@router.get("", response_model=list[Note], response_model_exclude_none=True)
 def list_notes(owner_id: str = Depends(require_user)) -> list[Note]:
     with closing(_connect()) as connection:
         rows = connection.execute(
-            "SELECT id, title, content, created_at, updated_at FROM notes WHERE owner_id = ? "
+            "SELECT id, title, content, created_at, updated_at, model FROM notes WHERE owner_id = ? "
             "ORDER BY updated_at DESC, id DESC", (owner_id,)
         ).fetchall()
         return [Note(**dict(row)) for row in rows]
 
 
-@router.post("", response_model=Note, status_code=status.HTTP_201_CREATED)
-def create_note(payload: NoteInput, owner_id: str = Depends(require_user)) -> Note:
+@router.post("", response_model=Note, response_model_exclude_none=True, status_code=status.HTTP_201_CREATED)
+def create_note(payload: NoteCreate, owner_id: str = Depends(require_user)) -> Note:
     with closing(_connect()) as connection, connection:
-        return insert_note(connection, payload, owner_id)
+        return insert_note(connection, payload, owner_id, model=payload.model)
 
 
-def insert_note(connection: sqlite3.Connection, payload: NoteInput, owner_id: str) -> Note:
+def insert_note(connection: sqlite3.Connection, payload: NoteInput, owner_id: str, *, model: str | None = None) -> Note:
     note_id = str(uuid4())
     timestamp = timestamps.now()
     connection.execute(
-        "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
-        (note_id, payload.title, payload.content, timestamp, timestamp, owner_id),
+        "INSERT INTO notes (id, title, content, created_at, updated_at, owner_id, model) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (note_id, payload.title, payload.content, timestamp, timestamp, owner_id, model),
     )
     return _get_note(connection, note_id, owner_id)
 
@@ -114,13 +129,13 @@ def import_legacy_notes(owner_id: str = Depends(require_user)) -> dict[str, int]
         return {"imported": cursor.rowcount}
 
 
-@router.get("/{note_id}", response_model=Note)
+@router.get("/{note_id}", response_model=Note, response_model_exclude_none=True)
 def get_note(note_id: str, owner_id: str = Depends(require_user)) -> Note:
     with closing(_connect()) as connection:
         return _get_note(connection, note_id, owner_id)
 
 
-@router.put("/{note_id}", response_model=Note)
+@router.put("/{note_id}", response_model=Note, response_model_exclude_none=True)
 def update_note(note_id: str, payload: NoteUpdate, owner_id: str = Depends(require_user)) -> Note:
     with closing(_connect()) as connection, connection:
         existing = _get_note(connection, note_id, owner_id)

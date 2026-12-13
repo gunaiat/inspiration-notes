@@ -7,9 +7,8 @@ from time import monotonic, sleep
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
 
-from app import ai_usage, bailian, bilibili, frames, speech, tasks, video_jobs
+from app import ai_usage, bailian, bilibili, speech, tasks, video_jobs
 from app.database import connect
 
 GENERATE = "/api/tasks/generate"
@@ -408,50 +407,16 @@ def test_large_captions_split_and_meter_as_one_task(clients):
     assert len(alice.get("/api/notes").json()) == 1
 
 
-@pytest.mark.parametrize("mode", ["off", "success", "too-large", "busy"])
-def test_optional_illustrations_are_saved_atomically_without_an_extra_model_call(clients, monkeypatch, mode):
-    alice, bob, _ = clients
-    scan = AsyncMock(return_value=[(0, b"first"), (12, b"second")])
-    if mode in ("too-large", "busy"):
-        scan.side_effect = HTTPException(413 if mode == "too-large" else 429, "private-url")
-    monkeypatch.setattr(frames, "extract_images", scan)
-    task = finished(alice, start(alice, auto_frames=mode != "off"))
-    assert task["status"] == "completed" and not task["resumable"]
-    url = "/api/notes/" + task["note_id"] + "/frames"
-    assert bob.get(url, headers=BOB).status_code == 404
-    items = alice.get(url, headers=ALICE).json()
-    if mode == "success":
-        assert [(item["seconds"], item["kind"]) for item in items] == [(0, "auto"), (12, "auto")]
-        assert alice.get(url + "/" + items[1]["id"]).content == b"second"
-    else:
-        assert items == []
-    if mode == "off":
-        scan.assert_not_awaited()
-    else:
-        scan.assert_awaited_once()
-        assert scan.await_args.args[2].url == CANONICAL
-    if mode in ("too-large", "busy"):
-        assert "正文已保存" in task["message"] and "private-url" not in task["message"]
-    assert alice.get(STATUS).json()["calls"] == bailian.stream.call_count == 1
-
-
-def test_cancel_during_illustration_scan_resumes_without_repeating_model_generation(clients, monkeypatch):
+def test_legacy_illustration_flag_only_produces_text(clients):
     alice = clients[0]
-    entered = Event()
-
-    async def waiting(*args):
-        entered.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(frames, "extract_images", waiting)
-    path = start(alice, auto_frames=True)
-    assert entered.wait(5)
-    assert alice.post(path + "/cancel", headers=ALICE).status_code == 200
-    assert finished(alice, path)["resumable"] and not alice.get("/api/notes").json()
-    monkeypatch.setattr(frames, "extract_images", AsyncMock(return_value=[(0, b"frame")]))
-    assert alice.post(path + "/resume", headers=ALICE).status_code == 202
-    assert finished(alice, path)["status"] == "completed"
-    assert alice.get(STATUS).json()["calls"] == bailian.stream.call_count == 1
+    bilibili.resolve.return_value = AUDIO
+    task = finished(alice, start(alice, auto_frames=True))
+    assert task["status"] == "completed" and task["message"] == "笔记已保存"
+    assert speech.transcribe.await_args.kwargs["precise"] is True
+    path = "/api/notes/" + task["note_id"]
+    assert alice.get(path + "/playback").status_code == 404
+    assert alice.get(path + "/frames").status_code == 404
+    assert alice.get(path).json()["model"] == "test-note-model"
 
 
 @pytest.mark.parametrize("interrupted", [True, False])
@@ -637,3 +602,178 @@ def test_resume_and_new_submit_cannot_launch_duplicate_paid_work(clients):
     assert alice.get("/api/tasks").json() == [task]
     assert alice.get(STATUS).json()["calls"] == 1
     bailian.stream.assert_called_once()
+
+
+STANDARD = {
+    "url": CANONICAL, "note_type": "课程笔记", "template_id": "course", "template": "按知识点分节。",
+}
+
+
+def submit(client, headers=ALICE, *, version=0, **changes):
+    result = client.post(GENERATE, headers={**headers, "X-Expected-Model-Version": str(version)},
+                         json={**STANDARD, **changes})
+    assert result.status_code == 202
+    return "/api/tasks/" + result.json()["id"]
+
+
+def test_cache_rewrites_independent_copies_and_never_reads_user_edits(clients, monkeypatch):
+    alice, bob, _ = clients
+    bilibili.resolve.return_value = AUDIO
+    set_limit(1)
+    first_path = submit(alice, url=PAYLOAD["url"])
+    first = finished(alice, first_path)
+    assert speech.transcribe.await_args.kwargs["precise"] is True
+    private = "/api/notes/" + first["note_id"]
+    original = alice.get(private).json()
+    change = {"title": "私人标题", "content": "个人正文", "expected_updated_at": original["updated_at"], "model": "spoof"}
+    assert alice.put(private, headers=ALICE, json=change).json()["model"] == "test-note-model"
+    edit = {"index": 0, "text": "个人校对", "expected_version": 0}
+    assert alice.patch(private + "/source", headers=ALICE, json=edit).status_code == 200
+    assert alice.delete(first_path, headers=ALICE).status_code == 204
+
+    monkeypatch.setenv("INSPIRATION_AI_MODEL", "new-default")
+    bilibili.resolve.side_effect = AssertionError("Cached links must work offline")
+    ids = {first["note_id"]}
+    for client, headers, url in [(alice, ALICE, PAYLOAD["url"]), (bob, BOB, CANONICAL + "&t=10&spm_id_from=private")]:
+        hit = finished(client, submit(client, headers, url=url))
+        assert hit["message"] == "已复用系统缓存，笔记已保存" and hit["total_tokens"] == 0
+        assert hit["note_id"] not in ids
+        ids.add(hit["note_id"])
+        path = "/api/notes/" + hit["note_id"]
+        copy = client.get(path).json()
+        for key in ["title", "content", "model"]:
+            assert copy[key] == original[key]
+        source = client.get(path + "/source", headers=headers).json()
+        assert source["version"] == 0 and source["transcript"] == TRANSCRIPT and source["precise"]
+    assert alice.get(path).status_code == bob.get(private).status_code == 404
+    assert bob.get(STATUS).json()["calls"] == bob.get(STATUS).json()["total_tokens"] == 0
+    assert alice.get(STATUS).json()["calls"] == alice.get(STATUS).json()["metered_calls"] == 1
+    assert bilibili.resolve.await_count == speech.transcribe.await_count == bailian.stream.call_count == 1
+
+
+def test_cache_part_one_equivalence_and_new_type_reuses_only_transcript(clients):
+    alice, bob, _ = clients
+    url = CANONICAL.partition("?")[0]
+    bilibili.resolve.return_value = bilibili.Video("上", url, 180, audio_url=AUDIO.audio_url)
+    assert finished(alice, submit(alice, url=url))["status"] == "completed"
+    first = finished(bob, submit(bob, BOB, url=url.replace("www.", "m.") + "?p=1&t=5"))
+    assert "缓存" in first["message"]
+    other = finished(bob, submit(bob, BOB, url=url, template_id="detailed", note_type="详细笔记", template="详细。"))
+    assert "缓存" not in other["message"] and other["status"] == "completed"
+    assert bailian.stream.call_args.kwargs["template"] == "详细。"
+    assert speech.transcribe.await_count == bilibili.resolve.await_count == 1
+    bilibili.resolve.return_value = CAPTIONS
+    second = finished(bob, submit(bob, BOB))
+    assert second["url"] == CANONICAL and second["status"] == "completed"
+    assert bailian.stream.call_count == 3 and bilibili.resolve.await_count == 2
+
+
+def test_cache_isolated_from_nonstandard_inputs_and_personal_models_in_both_directions(clients):
+    alice, bob, _ = clients
+    private = {"instructions": "私人要求"}
+    custom = {"template_id": "my-own", "template": "私人模板"}
+    modified = {"template": "改写过的提示词"}
+    for data in (private, custom, modified, {}):
+        task = finished(alice, submit(alice, **data))
+        assert task["status"] == "completed" and "缓存" not in task["message"]
+    assert "缓存" in finished(bob, submit(bob, BOB))["message"]
+    for data in (private, custom, {"source_note_id": task["note_id"]}):
+        assert "缓存" not in finished(alice, submit(alice, **data))["message"]
+    personal = {
+        "version": 0, "enabled": True, "provider": "custom", "base_url": "https://text.example.com/v1",
+        "model": "test-note-model", "api_key": "my-private-key",
+    }
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).is_success
+    for _ in range(2):
+        assert "缓存" not in finished(alice, submit(alice, version=1))["message"]
+        assert bailian.stream.call_args.kwargs["api_key"] == personal["api_key"]
+    assert bailian.stream.call_count == 9
+
+
+def test_simultaneous_cache_requests_only_pay_once(clients):
+    alice, bob, _ = clients
+    entered, release = Event(), Event()
+
+    async def stream(**kwargs):
+        entered.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        yield {"type": "delta", "text": "# 同一视频\n完整正文"}
+        yield {"type": "done", "usage": USAGE}
+
+    bailian.stream.side_effect = stream
+    first = submit(alice)
+    try:
+        assert entered.wait(5)
+        other = submit(bob, BOB)
+    finally:
+        release.set()
+    assert finished(alice, first)["status"] == "completed"
+    assert "缓存" in finished(bob, other)["message"]
+    assert bailian.stream.call_count == 1 and bob.get(STATUS).json()["calls"] == 0
+
+
+def test_unverified_existing_notes_and_failed_tasks_never_seed_shared_results(clients):
+    alice, bob, _ = clients
+    manual = {"title": "手工笔记", "content": f"视频来源：<{CANONICAL}>\n\n个人内容", "model": "test-note-model"}
+    assert alice.post("/api/notes", headers=ALICE, json=manual).status_code == 201
+    success = bailian.stream.side_effect
+    bailian.stream.side_effect = bailian.GenerationError("模拟失败")
+    assert finished(alice, submit(alice))["status"] == "failed"
+    bailian.stream.side_effect = success
+    other = finished(bob, submit(bob, BOB))
+    assert other["message"] == "笔记已保存" and other["total_tokens"] == 100
+    assert "个人内容" not in bob.get("/api/notes").text
+    assert "缓存" in finished(alice, submit(alice))["message"]
+    assert bailian.stream.call_count == 2
+
+
+def test_resume_after_final_checkpoint_uses_original_model_and_never_repeats_work(clients, monkeypatch):
+    alice, bob, _ = clients
+    real_save = video_jobs._save
+    monkeypatch.setattr(video_jobs, "_save", Mock(side_effect=RuntimeError("interrupted before note commit")))
+    path = submit(alice)
+    assert finished(alice, path)["resumable"]
+    assert not alice.get("/api/notes").json()
+    monkeypatch.setattr(video_jobs, "_save", real_save)
+    monkeypatch.setenv("INSPIRATION_AI_MODEL", "new-system-model")
+    assert alice.post(path + "/resume", headers=ALICE).status_code == 202
+    assert finished(alice, path)["status"] == "completed"
+    assert "缓存" in finished(bob, submit(bob, BOB))["message"]
+    for client in (alice, bob):
+        [note] = client.get("/api/notes").json()
+        assert note["model"] == "test-note-model"
+    assert bailian.stream.call_count == 1
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_no_subtitles_use_personal_asr_key_and_pin_destination_on_resume(clients, monkeypatch, custom):
+    alice, _, _ = clients
+    monkeypatch.delenv("DASHSCOPE_API_KEY")
+    asr = {"model": "personal-asr", "api_key": "private-transcription-key"}
+    if custom:
+        asr["base_url"] = "https://speech.example.com/v1"
+    personal = {
+        "version": 0, "enabled": True, "provider": "custom", "base_url": "https://text.example.com/v1",
+        "model": "my-text", "api_key": "my-private-key", "asr": asr,
+    }
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).status_code == 200
+    status = alice.get(STATUS).json()
+    assert status["asr_configured"] and status["asr_model"] == "personal-asr"
+    assert status["asr_host"] == ("speech.example.com" if custom else "个人百炼")
+    bilibili.resolve.return_value = AUDIO
+    task = finished(alice, submit(alice, version=1))
+    assert task["status"] == "completed"
+    assert alice.get("/api/notes/" + task["note_id"]).json()["model"] == "my-text"
+    kwargs = speech.transcribe.await_args.kwargs
+    assert kwargs["api_key"] == asr["api_key"] and kwargs["base_url"] == asr.get("base_url")
+    assert kwargs["model"] == asr["model"] and kwargs["precise"]
+    assert bailian.stream.call_args.kwargs["api_key"] == personal["api_key"]
+    speech.transcribe.side_effect = speech.SpeechError("服务异常")
+    path = submit(alice, version=1)
+    assert finished(alice, path)["resumable"]
+    personal.update(version=1, asr={**asr, "model": "different"})
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).is_success
+    assert alice.post(path + "/resume", headers=ALICE).status_code == 409
+    with closing(connect()) as db:
+        assert asr["api_key"] not in "\n".join(db.iterdump())

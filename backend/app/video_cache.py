@@ -1,0 +1,110 @@
+"""Immutable snapshots of public videos generated with the system presets.
+
+Never read notes or user-edited sources to serve another account. Only the
+generation transaction can publish a result, before any user can edit it.
+"""
+
+import asyncio
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import sqlite3
+from threading import Lock
+
+from app import bilibili, note_sources
+from app.database import connect
+
+HIT = "已复用系统缓存，笔记已保存"
+_pending: set[str] = set()
+_lock = Lock()
+
+
+def preset_key(template_id: str, name: str, template: str) -> str | None:
+    if template_id not in ("course", "detailed", "brief", "tutorial"):
+        return None
+    # Include the exact prompt and name. Clients control these fields, so a
+    # modified prompt can never supply a cached answer for a different one.
+    return sha256(json.dumps([template_id, name, template]).encode()).hexdigest()
+
+
+def _key(url: str) -> str:
+    url = bilibili.validate_url(url)
+    # A short link might itself redirect to P2. An explicit ?p=1 overrides it.
+    return url if url.startswith("https://b23.tv/") else url.removesuffix("?p=1")
+
+
+def _ensure(db: sqlite3.Connection) -> None:
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS system_video_sources (
+            url TEXT PRIMARY KEY, source TEXT NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS system_video_aliases (
+            alias TEXT PRIMARY KEY, url TEXT NOT NULL REFERENCES system_video_sources(url) ON DELETE CASCADE
+        )"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS system_video_results (
+            url TEXT NOT NULL REFERENCES system_video_sources(url) ON DELETE CASCADE,
+            preset TEXT NOT NULL, model TEXT NOT NULL, markdown TEXT NOT NULL,
+            PRIMARY KEY (url, preset)
+        )"""
+    )
+
+
+@dataclass(repr=False)
+class Snapshot:
+    source: note_sources.Source
+    model: str | None
+    markdown: str | None
+
+
+def lookup(url: str, preset: str) -> Snapshot | None:
+    key = _key(url)
+    with closing(connect()) as db:
+        _ensure(db)
+        row = db.execute(
+            """SELECT s.source, r.model, r.markdown FROM system_video_sources s
+               LEFT JOIN system_video_results r ON r.url=s.url AND r.preset=?
+               WHERE s.url=coalesce((SELECT url FROM system_video_aliases WHERE alias=?), ?)""",
+            (preset, key, key),
+        ).fetchone()
+    if not row:
+        return None
+    source = note_sources.Source.model_validate_json(row["source"])
+    return Snapshot(source, row["model"], row["markdown"])
+
+
+def remember_alias(db: sqlite3.Connection, submitted_url: str, canonical: str) -> None:
+    url = _key(canonical)
+    alias = _key(submitted_url)
+    if alias != url and not alias.startswith("https://www.bilibili.com/video/BV"):
+        db.execute("INSERT OR IGNORE INTO system_video_aliases VALUES (?, ?)", (alias, url))
+
+
+def publish(db: sqlite3.Connection, source: note_sources.Source, preset: str, model: str, markdown: str) -> None:
+    _ensure(db)
+    url = _key(source.url)
+    if source.version or source.kind == "legacy" or (source.kind == "asr" and not source.precise):
+        raise ValueError("Expected a public, unmodified transcript")
+    db.execute("INSERT OR IGNORE INTO system_video_sources VALUES (?, ?)", (url, source.model_dump_json()))
+    db.execute("INSERT OR IGNORE INTO system_video_results VALUES (?, ?, ?, ?)", (url, preset, model, markdown))
+
+
+@asynccontextmanager
+async def serialize(url: str):
+    """One worker per video in this single-process app. Waiters recheck the cache."""
+    key = _key(url)
+    while True:
+        with _lock:
+            if key not in _pending:
+                _pending.add(key)
+                break
+        await asyncio.sleep(0.1)
+    try:
+        yield
+    finally:
+        with _lock:
+            _pending.remove(key)
