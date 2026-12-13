@@ -74,7 +74,11 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         if (controller.signal.aborted) return
         setStatusError('')
         setStatus(next)
-      }).catch((err: unknown) => { if (!controller.signal.aborted) setStatusError(message(err)) })
+      }).catch((err: unknown) => {
+        if (controller.signal.aborted) return
+        setStatus(null)
+        setStatusError(message(err))
+      })
     }
     check()
     window.addEventListener('focus', check)
@@ -234,8 +238,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       </div> : <>
         {(statusError || status && (!status.configured || exhausted)) && <div className="video-config">
           <span>{statusError || (!status?.configured ? '尚未配置生成模型。' : cacheable ? '已达到调用上限，仍可尝试读取已有的系统缓存。' : '已达到账号的 AI 调用上限。')}
-            {!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
-              : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。'}</span>
+            {!statusError && (!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
+              : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。')}</span>
           <button type="button" className="text-button" onClick={() => setChecking((n) => n + 1)}>重新检查</button>
         </div>}
         <div className="video-submit">

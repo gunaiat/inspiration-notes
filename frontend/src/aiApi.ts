@@ -72,10 +72,9 @@ function isUsage(value: unknown): value is AiUsage {
   return isRecord(value) && isCount(value.prompt_tokens) && isCount(value.completion_tokens) && isCount(value.total_tokens)
 }
 
-function isStatus(value: unknown): value is AiStatus {
+function hasStatusFields(value: unknown): value is Omit<AiStatus, 'asr_host' | 'asr_model'> & Record<string, unknown> {
   return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
     && typeof value.personal === 'boolean' && typeof value.asr_configured === 'boolean'
-    && typeof value.asr_model === 'string' && typeof value.asr_host === 'string'
     && isCount(value.model_version)
     && typeof value.provider_host === 'string' && (!value.personal || !!value.provider_host)
     && (value.call_limit === null || isCount(value.call_limit))
@@ -130,8 +129,15 @@ export const aiApi = {
     const response = await request(account, 'status', signal)
     const data: unknown = await response.json().catch(() => null)
     signal?.throwIfAborted()
-    if (!isStatus(data)) throw new Error('无法读取 AI 服务状态，请刷新后重试。')
-    return data
+    if (hasStatusFields(data)) {
+      const { asr_host, asr_model } = data
+      // Older servers also require a different video request and cannot honor the selected ASR service.
+      if (asr_host === undefined && asr_model === undefined) {
+        throw new Error('本机后端版本较旧，请用当前项目的代码重启后端，再重试。')
+      }
+      if (typeof asr_host === 'string' && typeof asr_model === 'string') return { ...data, asr_host, asr_model }
+    }
+    throw new Error('无法读取 AI 服务状态，请刷新后重试。')
   },
 
   async generate(account: string, input: AiInput, onDelta: (text: string) => void, signal: AbortSignal, modelVersion: number):
