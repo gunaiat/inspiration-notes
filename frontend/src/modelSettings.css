@@ -86,6 +86,11 @@
 }
 .model-advanced[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .model-advanced + .model-fields { margin-top: 10px; }
+.model-asr { margin-top: 22px; padding-top: 20px; border-top: 1px solid #e9eeea; }
+.model-asr h3 { margin: 0; color: #263a35; font-size: 15px; }
+.model-asr .model-hint { margin-top: 6px; }
+.model-asr .model-fields { margin-top: 16px; }
+.model-asr small { overflow-wrap: anywhere; }
 .model-hint, .model-footnote, .model-save p {
   margin: 16px 0 0;
   color: #64776c;

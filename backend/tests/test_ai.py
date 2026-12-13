@@ -19,6 +19,7 @@ USAGE = {"prompt_tokens": 50, "completion_tokens": 17, "total_tokens": 67}
 EMPTY = {
     "configured": True, "model": "qwen-plus", "call_limit": None, "calls": 0, "metered_calls": 0,
     "personal": False, "provider_host": "", "asr_configured": True, "model_version": 0,
+    "asr_model": "qwen-audio-3.1-asr-flash", "asr_host": "系统百炼",
     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
 }
 
@@ -189,6 +190,7 @@ def test_stream_and_account_aggregates_without_content_storage(clients, monkeypa
     assert alice.get(STATUS).json() == {
         "configured": False, "model": "custom-model", "call_limit": None, "calls": 3, "metered_calls": 2,
         "personal": False, "provider_host": "", "asr_configured": False, "model_version": 0,
+        "asr_model": "qwen-audio-3.1-asr-flash", "asr_host": "系统百炼",
         "prompt_tokens": 100, "completion_tokens": 34, "total_tokens": 134,
     }
     assert alice.get("/api/notes").json() == []

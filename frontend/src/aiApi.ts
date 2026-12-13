@@ -10,6 +10,8 @@ export interface AiStatus extends AiUsage {
   model_version: number
   provider_host: string
   asr_configured: boolean
+  asr_model: string
+  asr_host: string
   model: string
   call_limit: number | null
   calls: number
@@ -73,6 +75,7 @@ function isUsage(value: unknown): value is AiUsage {
 function isStatus(value: unknown): value is AiStatus {
   return isRecord(value) && typeof value.configured === 'boolean' && typeof value.model === 'string'
     && typeof value.personal === 'boolean' && typeof value.asr_configured === 'boolean'
+    && typeof value.asr_model === 'string' && typeof value.asr_host === 'string'
     && isCount(value.model_version)
     && typeof value.provider_host === 'string' && (!value.personal || !!value.provider_host)
     && (value.call_limit === null || isCount(value.call_limit))

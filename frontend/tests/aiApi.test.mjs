@@ -33,6 +33,7 @@ function mockFetch(t, ...responses) {
 
 test('status returns account usage and rejects malformed counters', async (t) => {
   const status = { configured: true, personal: true, provider_host: 'example.com', asr_configured: false,
+    asr_model: 'transcribe-model', asr_host: 'example.com',
     model_version: 7, model, call_limit: null, calls: 2, metered_calls: 1, ...usage }
   const requests = mockFetch(t, Response.json(status), Response.json({ ...status, calls: -1 }),
     Response.json({ ...status, call_limit: 0 }), Response.json({ ...status, call_limit: -1 }))
