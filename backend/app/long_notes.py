@@ -1,4 +1,4 @@
-"""Generate one video note. Intermediate chapter drafts stay in memory."""
+"""Generate one video note, reusing validated chapters from an interrupted task."""
 
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -85,6 +85,8 @@ def _overview_material(chapters: list[str]) -> str:
 async def generate(
     text: str, *, config: user_models.ModelConfig, template: str, instructions: str, note_type: str, brief: bool,
     progress: Callable[[str], Awaitable[None]], record_usage: Callable[[dict | None], Awaitable[None]],
+    completed: dict[int, str] | None = None,
+    on_chapter: Callable[[int, str], Awaitable[None]] | None = None,
 ) -> str:
     async def complete(source: str, requirements: str) -> str:
         stream = bailian.stream(
@@ -124,18 +126,24 @@ async def generate(
         "正文使用三级或更深的标题，省略全片摘要、目录和课后自测。"
     )
     for index, part in enumerate(parts, 1):
-        await progress(f"正在整理第 {index} / {len(parts)} 段")
         # Match against the original lines. A hard cut before an inline time cannot create a cue.
         times = _CUE.findall(text, offset, offset + len(part))
         anchor = times[0] if times and (_CUE.match(text, offset) or not last_time) else last_time
         offset += len(part)
         if times:
             last_time = times[-1]
+        if completed and index in completed:
+            chapters.append(completed[index])
+            continue
+        await progress(f"正在整理第 {index} / {len(parts)} 段")
         draft = await complete(
             part, f"{instructions}\n这是长视频的第 {index}/{len(parts)} 段。"
             f"按「{note_type}」整理本段。首行用「# 具体章名」，章名不超过 40 字。{detail}",
         )
-        chapters.append(_chapter(_filter_times(draft, set(times) | {anchor}), anchor, index))
+        chapter = _chapter(_filter_times(draft, set(times) | {anchor}), anchor, index)
+        if on_chapter:
+            await on_chapter(index, chapter)
+        chapters.append(chapter)
 
     await progress("正在整合各段要点并去重")
     material = _overview_material(chapters)

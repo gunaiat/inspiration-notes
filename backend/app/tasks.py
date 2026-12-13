@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import re
 import sqlite3
+from time import time
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -56,10 +57,29 @@ class Task(BaseModel):
     template_id: str | None = None
     note_id: str | None = None
     message: str | None = None
+    resumable: bool | None = None
+    elapsed_seconds: int | None = None
+    completed_asr: int | None = None
+    completed_chapters: int | None = None
+    total_tokens: int | None = None
+    usage_incomplete: bool | None = None
 
 
-_FIELDS = "id, url, status, created_at, title, note_type, template_id, note_id, message"
+_SELECT = """
+    SELECT id, url, status, created_at, title, note_type, template_id, note_id, message,
+           elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete
+    FROM tasks LEFT JOIN video_progress ON id = task_id
+"""
 ACTIVE = ("resolving", "transcribing", "generating")
+
+
+def _task(row: sqlite3.Row) -> Task:
+    task = Task(**dict(row))
+    if row["elapsed"] is not None:
+        live = max(0, time() - row["running_since"]) if row["running_since"] is not None else 0
+        task.elapsed_seconds = int(row["elapsed"] + live)
+        task.resumable = task.status in ("failed", "cancelled")
+    return task
 
 
 def _connect() -> sqlite3.Connection:
@@ -75,6 +95,28 @@ def _connect() -> sqlite3.Connection:
             )"""
         )
         connection.execute("CREATE INDEX IF NOT EXISTS tasks_owner_created ON tasks(owner_id, created_at DESC, id DESC)")
+        # Keep old bookmarks and jobs without checkpoints readable with their original fields.
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS video_progress (
+                task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                elapsed REAL NOT NULL DEFAULT 0,
+                running_since REAL,
+                charged INTEGER NOT NULL DEFAULT 0,
+                completed_asr INTEGER NOT NULL DEFAULT 0,
+                completed_chapters INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                usage_incomplete INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS video_checkpoints (
+                task_id TEXT NOT NULL REFERENCES video_progress(task_id) ON DELETE CASCADE,
+                stage TEXT NOT NULL,
+                part INTEGER NOT NULL,
+                ciphertext BLOB NOT NULL,
+                PRIMARY KEY(task_id, stage, part)
+            )"""
+        )
         extras = {"title", "note_type", "template_id", "note_id", "message"}
         if extras - {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
             with connection:
@@ -92,21 +134,21 @@ def _connect() -> sqlite3.Connection:
 def list_tasks(owner_id: str = Depends(require_user)) -> list[Task]:
     with closing(_connect()) as connection:
         rows = connection.execute(
-            f"SELECT {_FIELDS} FROM tasks WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
+            _SELECT + " WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
             (owner_id,),
         ).fetchall()
-        return [Task(**dict(row)) for row in rows]
+        return [_task(row) for row in rows]
 
 
 @router.get("/{task_id}", response_model_exclude_none=True)
 def get_task(task_id: str, owner_id: str = Depends(require_user)) -> Task:
     with closing(_connect()) as connection:
         row = connection.execute(
-            f"SELECT {_FIELDS} FROM tasks WHERE id = ? AND owner_id = ?", (task_id, owner_id)
+            _SELECT + " WHERE id = ? AND owner_id = ?", (task_id, owner_id)
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    return Task(**dict(row))
+    return _task(row)
 
 
 @router.post("", response_model=Task, response_model_exclude_none=True, status_code=status.HTTP_201_CREATED)
