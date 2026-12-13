@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app import ai_usage, bailian, bilibili, speech, tasks, video_jobs
+from app import ai_usage, bailian, bilibili, speech, tasks, video_cache, video_jobs
 from app.database import connect
 
 GENERATE = "/api/tasks/generate"
@@ -38,7 +38,7 @@ def offline(monkeypatch):
 
     async def stream(**kwargs):
         yield {"type": "delta", "text": "# 函数入门\n\n"}
-        yield {"type": "delta", "text": "## 要点\n函数的定义。"}
+        yield {"type": "delta", "text": "## 要点 [00:00:03]\n函数的定义。"}
         yield {"type": "done", "usage": USAGE}
 
     monkeypatch.setenv("DASHSCOPE_API_KEY", KEY)
@@ -114,13 +114,13 @@ def test_generates_one_private_note_and_charges_one_job(clients, video):
         assert speech.transcribe.await_args.args == (AUDIO.audio_url,)
         assert speech.transcribe.await_args.kwargs["api_key"] == KEY
     bailian.stream.assert_called_once_with(
-        api_key=KEY, model="test-note-model", base_url=None, text=video.transcript or TRANSCRIPT,
+        api_key=KEY, model="test-note-model", base_url=None, text="私人字幕" if video.transcript else "语音识别原文\n第二段",
         template=PAYLOAD["template"], instructions=PAYLOAD["instructions"],
     )
     note_path = "/api/notes/" + task["note_id"]
     note = alice.get(note_path).json()
     assert note["title"] == "函数入门"
-    assert note["content"] == f"视频来源：<{CANONICAL}>\n\n## 要点\n函数的定义。"
+    assert note["content"] == f"视频来源：<{CANONICAL}>\n\n## 要点\n\n函数的定义。"
     assert alice.get("/api/notes").json() == [note]
     assert guest.get(path).status_code == 401 and bob.get(path).status_code == 404
     assert bob.get(note_path).status_code == 404 and bob.get("/api/tasks").json() == []
@@ -317,7 +317,7 @@ def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeyp
     assert alice.get(STATUS).json()["calls"] == 1
     bailian.stream.assert_called_once_with(
         api_key=personal["api_key"], model=personal["model"], base_url=personal["base_url"],
-        text=TRANSCRIPT if has_asr else CAPTIONS.transcript, template=PAYLOAD["template"],
+        text="语音识别原文\n第二段" if has_asr else "私人字幕", template=PAYLOAD["template"],
         instructions=PAYLOAD["instructions"],
     )
     assert all(value not in alice.get("/api/tasks").text for value in (KEY, personal["api_key"]))
@@ -385,7 +385,7 @@ def test_regenerate_from_saved_asr_even_after_task_removal(clients):
     speech.transcribe.assert_awaited_once()
     assert bailian.stream.call_count == 2
     assert bailian.stream.call_args.kwargs["template"] == params["template"]
-    assert bailian.stream.call_args.kwargs["text"] == TRANSCRIPT
+    assert bailian.stream.call_args.kwargs["text"] == "语音识别原文\n第二段"
     saved = alice.get("/api/notes/" + second["note_id"] + "/source", headers=ALICE).json()
     assert saved["transcript"] == TRANSCRIPT and saved["kind"] == "asr"
     assert saved["template_id"] == "detailed"
@@ -442,7 +442,7 @@ def test_partial_usage_preserves_returned_tokens_without_marking_job_fully_meter
     else:
         # A personal template with the same name as the brief preset keeps chapter details.
         assert task["status"] == "completed"
-        assert "## [00:01:00] 章节" in notes[0]["content"]
+        assert "## 章节" in notes[0]["content"] and "[00:" not in notes[0]["content"]
 
 
 @pytest.mark.parametrize("failed_call", [2, 3], ids=["chapter", "summary"])
@@ -666,6 +666,22 @@ def test_cache_part_one_equivalence_and_new_type_reuses_only_transcript(clients)
     second = finished(bob, submit(bob, BOB))
     assert second["url"] == CANONICAL and second["status"] == "completed"
     assert bailian.stream.call_count == 3 and bilibili.resolve.await_count == 2
+
+
+def test_layout_change_reuses_transcript_but_not_old_markdown(clients, monkeypatch):
+    alice, bob, _ = clients
+    bilibili.resolve.return_value = AUDIO
+    with monkeypatch.context() as old:
+        old.setattr(video_cache, "_FORMAT_VERSION", 1)
+        assert finished(alice, submit(alice))["status"] == "completed"
+    task = finished(bob, submit(bob, BOB))
+    assert task["message"] == "笔记已保存"
+    assert bilibili.resolve.await_count == speech.transcribe.await_count == 1
+    assert "缓存" in finished(alice, submit(alice))["message"]
+    assert bailian.stream.call_count == 2
+    [note] = bob.get("/api/notes").json()
+    assert "[00:" not in note["content"]
+    assert bob.get(f"/api/notes/{note['id']}/source", headers=BOB).json()["transcript"] == TRANSCRIPT
 
 
 def test_cache_isolated_from_nonstandard_inputs_and_personal_models_in_both_directions(clients):

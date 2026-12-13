@@ -18,6 +18,7 @@ from app import video_cache, video_checkpoints as checkpoints
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
+from app.note_layout import format_note
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -363,7 +364,7 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
         )
     if not work.source or (work.preset and not work.chapters and not work.final):
         await run_in_threadpool(checkpoints.store, owner, task_id, "source", source.model_dump_json())
-    markdown = work.final
+    markdown = format_note(work.final) if work.final is not None else None
     if markdown is None:
         if not charged:
             await run_in_threadpool(checkpoints.charge, owner, task_id)

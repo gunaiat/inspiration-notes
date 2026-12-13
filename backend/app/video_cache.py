@@ -16,6 +16,8 @@ from app import bilibili, note_sources
 from app.database import connect
 
 HIT = "已复用系统缓存，笔记已保存"
+# The same transcript remains reusable after a change to the writing or layout rules.
+_FORMAT_VERSION = 2
 _pending: set[str] = set()
 _lock = Lock()
 
@@ -25,7 +27,7 @@ def preset_key(template_id: str, name: str, template: str) -> str | None:
         return None
     # Include the exact prompt and name. Clients control these fields, so a
     # modified prompt can never supply a cached answer for a different one.
-    return sha256(json.dumps([template_id, name, template]).encode()).hexdigest()
+    return sha256(json.dumps([_FORMAT_VERSION, template_id, name, template]).encode()).hexdigest()
 
 
 def _key(url: str) -> str:
