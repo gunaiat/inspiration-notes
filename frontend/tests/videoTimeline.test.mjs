@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playbackLinks, videoUrl } from '../build/tests/videoLink.js'
-import { formatTime, readProgress, savePosition, timedCues } from '../build/tests/videoTimeline.js'
+import { clearProgress, formatTime, readProgress, savePosition, timedCues } from '../build/tests/videoTimeline.js'
 
 const base = 'https://www.bilibili.com/video/BV1xx411c7mD/'
 const part = base + '?p=2'
@@ -44,13 +44,18 @@ test('reading progress is independent per note and optional in private mode', (t
   })
   const values = new Map()
   Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true, value: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) },
+    configurable: true, value: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) },
   })
   savePosition('a', 720.5)
   savePosition('a', Infinity)
   assert.equal(readProgress('a'), 720)
   assert.equal(readProgress('b'), 0)
+  values.set('note:a:time', '85')
+  savePosition('b', 130)
+  clearProgress('a')
+  assert.deepEqual([...values.entries()], [['note:b:scroll', '130']])
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('disabled') } })
+  clearProgress('b')
   savePosition('a', 8)
   assert.equal(readProgress('a'), 0)
 })

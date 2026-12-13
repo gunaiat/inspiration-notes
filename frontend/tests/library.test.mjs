@@ -13,6 +13,12 @@ const job = { id: 'j', status: 'completed', title: '原视频', note_id: 'n', no
   url: 'https://b23.tv/xyz', created_at: '2026-01-01T00:00:00Z' }
 const running = { id: 'r', status: 'transcribing', url: 'https://b23.tv/demo', created_at: '2026-01-03T00:00:00Z' }
 
+test('model searches follow the displayed label for tasks before a note exists', () => {
+  const rows = buildLibrary([saved], [{ ...running, model: 'draft-model' }, { ...job, model: 'old-model' }])
+  assert.deepEqual(filterLibrary(rows, 'active', 'DRAFT-model').map((row) => row.task.id), ['r'])
+  assert.deepEqual(filterLibrary(rows, 'all', 'old-model'), [])
+})
+
 test('one row per video note with its latest title, current contents and source task', () => {
   const rows = buildLibrary([manual, saved], [running, job])
   assert.deepEqual(rows.map((r) => r.title), ['新标题', running.url, '手写'])

@@ -41,6 +41,15 @@ test('legacy bookmarks and finished jobs do not need polling', async (t) => {
   assert.equal(requests[0].signal, signal)
 })
 
+test('recent tasks preserve the recorded model and omit deleted-note placeholders', async (t) => {
+  const complete = { ...task, status: 'completed', title: '课程', model: 'school/model:v2', note_id: 'n1' }
+  const failed = { ...task, status: 'failed', model: 'model-v1', resumable: true }
+  const removed = { ...task, status: 'completed', message: '笔记已删除' }
+  mockFetch(t, Response.json([removed, complete, failed, task]), Response.json([{ ...task, model: {} }]))
+  assert.deepEqual(await tasksApi.list(account), [complete, failed, task])
+  await assert.rejects(tasksApi.list(account), /数据无效/)
+})
+
 test('submit only the video job fields, then fetch, cancel and remove by encoded task ID', async (t) => {
   const progress = { ...task, status: 'generating', message: '正在生成课程笔记' }
   const stopped = { ...task, status: 'cancelled' }

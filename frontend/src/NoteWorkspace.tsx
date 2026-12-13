@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput, type VideoSource } from './notesApi'
+import { clearProgress } from './videoTimeline'
 
 const NoteReader = lazy(() => import('./NoteReader'))
 const VideoReader = lazy(() => import('./VideoReader'))
@@ -95,11 +96,13 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   async function remove() {
     if (!saved || busy) return
-    if (!window.confirm(dirty ? '确定删除这篇笔记吗？未保存的修改也会丢失。' : '确定删除这篇笔记吗？此操作无法撤销。')) return
+    const warning = dirty ? '未保存的修改也会丢失。' : ''
+    if (!window.confirm('确定永久删除这篇笔记及其关联任务记录吗？' + warning + '此操作无法撤销。')) return
     setBusy(true)
     setError('')
     try {
       await notesApi.remove(accountEmail, saved.id, saved.updated_at)
+      clearProgress(saved.id)
       onDeleted(saved.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除笔记失败，请重试。')

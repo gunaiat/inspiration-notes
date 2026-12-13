@@ -80,9 +80,13 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         setStatusError(message(err))
       })
     }
+    function onFocus() {
+      check()
+      setRefresh((n) => n + 1)
+    }
     check()
-    window.addEventListener('focus', check)
-    return () => { controller.abort(); window.removeEventListener('focus', check) }
+    window.addEventListener('focus', onFocus)
+    return () => { controller.abort(); window.removeEventListener('focus', onFocus) }
   }, [account, checking])
 
   useEffect(() => {
@@ -277,8 +281,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
               }
             }}>
               <Icon name={item.template_id && videoIcons[item.template_id] ? item.template_id : 'link'} />
-              <span>{item.title || item.url}</span><small>{item.note_type}</small>
-              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.status === 'completed' && !item.note_id ? '笔记已删除' : item.message === '已复用系统缓存，笔记已保存' ? '已用缓存' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
+              <span className="recent-heading">
+                <span className="recent-title" title={item.title || item.url}>{item.title || item.url}</span>
+                {item.model && <span className="note-model" title={'生成模型 · ' + item.model}>{item.model}</span>}
+              </span>
+              <small>{item.note_type}</small>
+              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.message === '已复用系统缓存，笔记已保存' ? '已用缓存' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
             </button>)}</div>}
     </section>
   </div>

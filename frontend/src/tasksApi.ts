@@ -14,6 +14,7 @@ export interface Task {
   status: keyof typeof taskStatusNames
   created_at: string
   title?: string
+  model?: string
   note_type?: string
   template_id?: string
   note_id?: string
@@ -74,7 +75,7 @@ function isTask(value: unknown): value is Task {
     && ['resumable', 'usage_incomplete'].every((key) => item[key] == null || typeof item[key] === 'boolean')
     && ['elapsed_seconds', 'total_tokens', 'completed_asr', 'completed_chapters']
       .every((key) => item[key] == null || typeof item[key] === 'number' && item[key] >= 0)
-    && ['title', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
+    && ['title', 'model', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
 }
 
 async function request<T>(account: string, path: string, options: RequestInit, valid: (value: unknown) => value is T): Promise<T> {
@@ -106,8 +107,11 @@ async function request<T>(account: string, path: string, options: RequestInit, v
 }
 
 export const tasksApi = {
-  list: (account: string, signal?: AbortSignal) =>
-    request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask)),
+  async list(account: string, signal?: AbortSignal) {
+    const items = await request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask))
+    // Older servers kept placeholder tasks after deleting a note.
+    return items.filter((task) => !(task.status === 'completed' && !task.note_id && task.message === '笔记已删除'))
+  },
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
   generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id }: GenerateTaskInput, modelVersion: number) =>

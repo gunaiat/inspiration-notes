@@ -74,13 +74,20 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
         } catch (err) { failures.push(message(err)) }
       }
       if (signal.aborted) return
-      if (jobs) setTasks(jobs)
+      // A note may be deleted in another tab between the two requests.
+      if (jobs) setTasks(jobs.filter((task) => !linked || !task.note_id || linked.has(task.note_id)))
       setLoadError(failures.join(' '))
       setLoading(false)
       if (jobs?.some(isRunning)) timer = window.setTimeout(load, 2500)
     }
+    const recheck = () => setLoadVersion((version) => version + 1)
+    window.addEventListener('focus', recheck)
     void load()
-    return () => { controller.abort(); window.clearTimeout(timer) }
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', recheck)
+    }
   }, [accountEmail, busy, opened, loadVersion, setOpened])
 
   useEffect(() => {
@@ -173,8 +180,9 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     }}
     onDeleted={(id) => {
       setNotes((items) => items.filter((item) => item.id !== id))
+      setTasks((items) => items.filter((item) => item.note_id !== id))
       setOpened()
-      setNotice('笔记已删除。')
+      setNotice('笔记已永久删除。')
     }} />
 
   const disabled = busy || loading
@@ -223,7 +231,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 {task?.note_type && <strong>{task.note_type}</strong>}
                 <time dateTime={time}>{formatDate(time)}</time>
               </div>
-              <NoteTitle model={note?.model}>
+              <NoteTitle model={note?.model ?? task?.model}>
                 {note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}
               </NoteTitle>
               {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}

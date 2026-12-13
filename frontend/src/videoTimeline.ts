@@ -44,3 +44,10 @@ export function savePosition(id: string, value: number) {
     if (Number.isFinite(value)) localStorage.setItem('note:' + id + ':scroll', String(Math.max(0, Math.floor(value))))
   } catch { /* Reading must work in private browsing too. */ }
 }
+
+export function clearProgress(id: string) {
+  try {
+    localStorage.removeItem('note:' + id + ':scroll')
+    localStorage.removeItem('note:' + id + ':time') // Older versions remembered video position too.
+  } catch { /* Browser storage may be disabled. The server has already deleted the note. */ }
+}
