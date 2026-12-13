@@ -158,9 +158,8 @@ def delete_note(note_id: str, expected_updated_at: str = Query(min_length=1, max
         if cursor.rowcount == 0:
             _get_note(connection, note_id, owner_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
-        if any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)")):
-            connection.execute(
-                "UPDATE tasks SET note_id=NULL, message='笔记已删除' WHERE note_id=? AND owner_id=?",
-                (note_id, owner_id),
-            )
+        if (any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)"))
+                and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone()):
+            # The matching task, its progress and the note must disappear in one transaction.
+            connection.execute("DELETE FROM tasks WHERE note_id=? AND owner_id=?", (note_id, owner_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)

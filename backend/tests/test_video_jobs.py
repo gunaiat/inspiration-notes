@@ -53,6 +53,7 @@ def start(client, *, model_version=None, **changes):
     response = client.post(GENERATE, headers=headers, json={**PAYLOAD, **changes})
     assert response.status_code == 202
     task = response.json()
+    assert task["model"]
     assert task["status"] == "resolving" and task["url"] == "https://b23.tv/demo?p=2"
     return "/api/tasks/" + task["id"]
 
@@ -146,16 +147,20 @@ def test_generates_one_private_note_and_charges_one_job(clients, video):
     assert original["transcript"] not in task["message"]
 
 
-def test_deleted_note_unlinks_completed_task_and_preserves_source_for_retry(clients):
+def test_deleting_a_note_removes_its_task_source_and_progress_without_refunding_usage(clients):
     alice, _, _ = clients
     path = start(alice)
     task = finished(alice, path)
     note_path = "/api/notes/" + task["note_id"]
     version = alice.get(note_path, headers=ALICE).json()["updated_at"]
     assert alice.delete(note_path, headers=ALICE, params={"expected_updated_at": version}).status_code == 204
-    record = alice.get(path, headers=ALICE).json()
-    assert record["url"] == CANONICAL and record["status"] == "completed"
-    assert record["message"] == "笔记已删除" and "note_id" not in record
+    assert alice.get(note_path + "/source", headers=ALICE).status_code == 404
+    assert alice.get(path, headers=ALICE).status_code == 404
+    assert alice.get("/api/tasks").json() == alice.get("/api/notes").json() == []
+    assert alice.get(STATUS).json()["calls"] == 1
+    with closing(connect()) as db:
+        assert not db.execute("SELECT 1 FROM video_progress WHERE task_id=?", (task["id"],)).fetchone()
+        assert not db.execute("SELECT 1 FROM note_sources WHERE note_id=?", (task["note_id"],)).fetchone()
 
 
 def test_no_captions_without_consent_stops_before_charge(clients):
@@ -303,6 +308,7 @@ def test_personal_video_model_never_shares_credentials_with_asr(clients, monkeyp
     assert not bob.get(STATUS).json()["personal"]
     bilibili.resolve.return_value = AUDIO
     task = finished(alice, start(alice, model_version=status["model_version"]))
+    assert task["model"] == personal["model"]
     if has_asr:
         speech.transcribe.assert_awaited_once()
         assert speech.transcribe.await_args.kwargs["api_key"] == KEY
@@ -637,6 +643,7 @@ def test_cache_rewrites_independent_copies_and_never_reads_user_edits(clients, m
     for client, headers, url in [(alice, ALICE, PAYLOAD["url"]), (bob, BOB, CANONICAL + "&t=10&spm_id_from=private")]:
         hit = finished(client, submit(client, headers, url=url))
         assert hit["message"] == "已复用系统缓存，笔记已保存" and hit["total_tokens"] == 0
+        assert hit["model"] == original["model"] == "test-note-model"
         assert hit["note_id"] not in ids
         ids.add(hit["note_id"])
         path = "/api/notes/" + hit["note_id"]

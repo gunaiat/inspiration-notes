@@ -53,6 +53,7 @@ class Task(BaseModel):
     status: Literal["awaiting_integration", "resolving", "transcribing", "generating", "completed", "failed", "cancelled"]
     created_at: str
     title: str | None = None
+    model: str | None = None
     note_type: str | None = None
     template_id: str | None = None
     note_id: str | None = None
@@ -65,12 +66,24 @@ class Task(BaseModel):
     usage_incomplete: bool | None = None
 
 
-_SELECT = """
-    SELECT id, url, status, created_at, title, note_type, template_id, note_id, message,
+# Old clients left this exact marker when a completed task lost its note.
+# Use SQLite IS so tasks with a null message still survive the negated condition.
+_DELETED_NOTE = "status='completed' AND note_id IS NULL AND message IS '笔记已删除'"
+_SELECT = f"""
+    SELECT id, url, status, created_at, title, model, note_type, template_id, note_id, message,
            elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete
     FROM tasks LEFT JOIN video_progress ON id = task_id
+    WHERE NOT ({_DELETED_NOTE})
 """
 ACTIVE = ("resolving", "transcribing", "generating")
+
+
+def purge_deleted_notes(db: sqlite3.Connection) -> None:
+    """Remove legacy placeholders and their progress in the startup transaction."""
+    # On a fresh install auth_users is created on first login. SQLite requires
+    # that parent table to exist even when deleting from an empty child table.
+    if db.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
+        db.execute(f"DELETE FROM tasks WHERE {_DELETED_NOTE}")
 
 
 def _task(row: sqlite3.Row) -> Task:
@@ -117,13 +130,22 @@ def _connect() -> sqlite3.Connection:
                 PRIMARY KEY(task_id, stage, part)
             )"""
         )
-        extras = {"title", "note_type", "template_id", "note_id", "message"}
+        extras = {"title", "model", "note_type", "template_id", "note_id", "message"}
         if extras - {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
                 for column in sorted(extras - columns):
                     connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+                if "model" not in columns:
+                    # Recover actual generation models only where the linked note recorded one.
+                    note_columns = {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}
+                    if {"id", "owner_id", "model"} <= note_columns:
+                        connection.execute(
+                            """UPDATE tasks SET model=(
+                                SELECT n.model FROM notes n WHERE n.id=tasks.note_id AND n.owner_id=tasks.owner_id
+                            ) WHERE status='completed' AND note_id IS NOT NULL"""
+                        )
     except Exception:
         connection.close()
         raise
@@ -134,7 +156,7 @@ def _connect() -> sqlite3.Connection:
 def list_tasks(owner_id: str = Depends(require_user)) -> list[Task]:
     with closing(_connect()) as connection:
         rows = connection.execute(
-            _SELECT + " WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
+            _SELECT + " AND owner_id = ? ORDER BY created_at DESC, id DESC",
             (owner_id,),
         ).fetchall()
         return [_task(row) for row in rows]
@@ -144,7 +166,7 @@ def list_tasks(owner_id: str = Depends(require_user)) -> list[Task]:
 def get_task(task_id: str, owner_id: str = Depends(require_user)) -> Task:
     with closing(_connect()) as connection:
         row = connection.execute(
-            _SELECT + " WHERE id = ? AND owner_id = ?", (task_id, owner_id)
+            _SELECT + " AND id = ? AND owner_id = ?", (task_id, owner_id)
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Task not found")

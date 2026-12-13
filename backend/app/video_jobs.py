@@ -79,6 +79,7 @@ def _recover() -> None:
     # A local server restart loses in-memory workers. Never automatically repeat a paid request.
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        tasks.purge_deleted_notes(db)
         # Drop the last unfinished interval rather than counting downtime. Explicit confirmation
         # is still required to submit another request, including after a hard shutdown.
         db.execute(
@@ -139,16 +140,16 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
         _check_limit(owner)
     task = tasks.Task(
         id=str(uuid4()), url=payload.url, status="resolving", created_at=timestamps.now(),
-        note_type=payload.note_type, template_id=payload.template_id,
+        note_type=payload.note_type, template_id=payload.template_id, model=config.model,
         message="正在查找系统缓存" if work.preset else "正在读取已保存的原文" if source else "正在解析视频和查找字幕",
     )
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_idle(db, owner)
         db.execute(
-            "INSERT INTO tasks (id,owner_id,url,status,created_at,note_type,template_id,message) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message),
+            "INSERT INTO tasks (id,owner_id,url,status,created_at,note_type,template_id,message,model) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message, task.model),
         )
         db.execute("INSERT INTO video_progress(task_id, running_since) VALUES(?,?)", (task.id, time()))
         request = _Request(
@@ -207,7 +208,7 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
             raise HTTPException(409, "Model changed")
         if not row["charged"]:
             _check_limit(owner)
-        db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务' WHERE id=?", (task_id,))
+        db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务', model=? WHERE id=?", (request.model, task_id))
         checkpoints.tick(db, task_id, running=True)
     return tasks.get_task(task_id, owner), _Work(
         request.payload, config, source, recognizer, parts.get("asr", {}), parts.get("chapter", {}), final,
@@ -266,8 +267,8 @@ def _save(
         message = video_cache.HIT if cached_model else "笔记已保存"
         checkpoints.finish(db, owner, task_id)
         db.execute(
-            "UPDATE tasks SET status='completed', message=?, note_id=? WHERE id=? AND owner_id=?",
-            (message, saved.id, task_id, owner),
+            "UPDATE tasks SET status='completed', message=?, note_id=?, model=? WHERE id=? AND owner_id=?",
+            (message, saved.id, model, task_id, owner),
         )
 
 
