@@ -17,7 +17,6 @@ const icons = {
   settings: <><circle cx="8" cy="7" r="3" /><circle cx="16" cy="17" r="3" /><path d="M3 7h2m6 0h10M3 17h10m6 0h2" /></>,
   events: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   notes: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
-  files: <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" />,
   mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 6 8 7 8-7" /></>,
   back: <path d="M20 12H4m5-5-5 5 5 5" />,
   refresh: <path d="M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 16 1M20 15a8.5 8.5 0 0 1-16-1" />,
@@ -47,7 +46,6 @@ function Overview({ data, navigate }: { data: AdminOverview; navigate: (page: Pa
   const metrics = [
     ['users', '用户总数', data.users.length],
     ['notes', '笔记总数', data.note_count],
-    ['files', '文件总数', data.file_count],
   ] as const
   return <>
     <dl className="admin-metrics">{metrics.map(([icon, label, value]) =>
@@ -224,17 +222,10 @@ function Settings({ account, saved, onSave, pending, setPending, dirty, setDirty
     onSubmit={(event) => { event.preventDefault(); if (dirty) void run('save', event.currentTarget) }}>
     <fieldset disabled={!!pending}>
       <section className="admin-panel">
-        <h2><Icon name="settings" /> 注册与上传</h2>
-        <div className="admin-fields">
-          <label className="admin-check">
-            <input name="registration_enabled" type="checkbox" defaultChecked={saved.registration_enabled} /> 允许新用户注册
-          </label>
-          <label className="admin-field">文件库单个文件大小上限
-            <select name="upload_limit_mb" defaultValue={saved.upload_limit_mb}>
-              {[1, 2, 3, 4].map((size) => <option key={size} value={size}>{size} MB</option>)}
-            </select>
-          </label>
-        </div>
+        <h2><Icon name="settings" /> 注册设置</h2>
+        <label className="admin-check">
+          <input name="registration_enabled" type="checkbox" defaultChecked={saved.registration_enabled} /> 允许新用户注册
+        </label>
       </section>
       <section className="admin-panel">
         <h2><Icon name="spark" /> AI 整理 <span>阿里云百炼 · 北京</span></h2>
@@ -242,11 +233,7 @@ function Settings({ account, saved, onSave, pending, setPending, dirty, setDirty
           <label className="admin-field">模型名称
             <input name="ai_model" defaultValue={saved.ai_model} required maxLength={128} placeholder="qwen-plus" />
           </label>
-          <Secret name="ai_key" label="API Key" saved={saved.ai_key_set} />
-          <label className="admin-field">截图文字识别 · 视觉模型
-            <input name="vision_model" defaultValue={saved.vision_model} maxLength={128} placeholder="例如 qwen3-vl-plus" />
-            <small>留空关闭。使用上方百炼密钥，用户确认识别后每张图计 1 次额度。</small>
-          </label>
+          <Secret name="ai_key" label="API Key（文本生成和无字幕视频的句级转写共用）" saved={saved.ai_key_set} />
         </div>
         <div className="admin-test">
           <span>测试会调用一次已保存的模型，可能产生费用。</span>

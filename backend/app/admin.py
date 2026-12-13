@@ -48,7 +48,6 @@ def overview(response: Response, _: str = Depends(require_admin)) -> dict:
         return {
             "users": users,
             "note_count": db.execute("SELECT count(*) FROM notes").fetchone()[0] if "notes" in tables else 0,
-            "file_count": db.execute("SELECT count(*) FROM files").fetchone()[0] if "files" in tables else 0,
             "events": admin_log.recent(db),
         }
 

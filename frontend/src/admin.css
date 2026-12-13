@@ -36,12 +36,11 @@
 .admin dl { margin: 0; }
 .admin dt { font-size: 13px; color: #577160; }
 .admin dd { margin: 4px 0 0; font-weight: 650; color: #284536; font-size: 24px; }
-.admin-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.admin-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .admin-metrics .admin-panel { position: relative; }
 .admin-metrics .action-icon { position: absolute; right: 22px; top: 22px; }
 .admin-metrics .admin-users { background: #eaf3ea; color: #528464; }
 .admin-metrics .admin-notes { background: #fcf1e6; color: #a57249; }
-.admin-metrics .admin-files { background: #edf2fb; color: #5375a1; }
 .admin-metrics dd { font-size: 30px; max-width: calc(100% - 45px); }
 .admin-usage {
   display: flex;
@@ -84,7 +83,7 @@ ul.admin-list { padding: 0; }
 .admin-filters { flex-wrap: wrap; padding-bottom: 20px; }
 .admin-filters span { margin-left: auto; }
 .admin .admin-dialog h2 { font-size: 19px; }
-.admin-dialog .admin-check, .admin-dialog .admin-field { margin-top: 20px; }
+.admin-dialog .admin-check, .admin-dialog .admin-field, .admin-panel h2 + .admin-check { margin-top: 20px; }
 .admin-warning { color: #984e3b; font-size: 13px; margin: 8px 0 0; }
 .admin-dialog .note-message { margin-top: 16px; }
 .admin-form fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
