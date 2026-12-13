@@ -1,17 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
 import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
-import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
+import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, noteExcerpt, type LibraryFilter } from './library'
 import NoteWorkspace from './NoteWorkspace'
 import NoteTitle from './NoteTitle'
 import './library.css'
 
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
-
-function formatDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-}
 
 interface NotesPageProps {
   onBlockChange: (dirty: boolean, busy: boolean) => void
@@ -111,12 +106,31 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     setLoadVersion((n) => n + 1)
   }
 
+  function onDeleted(id: string) {
+    setNotes((items) => items.filter((item) => item.id !== id))
+    setTasks((items) => items.filter((item) => item.note_id !== id))
+    if (opened) setOpened()
+    setNotice('笔记已永久删除。')
+  }
+
+  async function removeNote(note: Note) {
+    if (busy || !confirmNoteDeletion(note)) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await deleteSavedNote(accountEmail, note)
+      onDeleted(note.id)
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
+
   async function changeTask(task: Task, resume = false) {
     const cancel = isRunning(task)
     if (resume) {
       if (!confirmResume()) return
     } else if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。'
-      : task.resumable ? '删除这条任务记录后，已保存的进度也会删除，无法继续。确定删除吗？' : '确定删除这条任务记录吗？已生成的笔记会保留。')) return
+      : task.resumable ? '删除这条任务记录后，已保存的进度也会删除，无法继续。确定删除吗？' : '确定删除这条任务记录吗？')) return
     setBusy(true)
     setError('')
     setNotice('')
@@ -178,12 +192,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
       setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
       if (!('id' in opened)) { setFilter('all'); setQuery('') }
     }}
-    onDeleted={(id) => {
-      setNotes((items) => items.filter((item) => item.id !== id))
-      setTasks((items) => items.filter((item) => item.note_id !== id))
-      setOpened()
-      setNotice('笔记已永久删除。')
-    }} />
+    onDeleted={onDeleted} />
 
   const disabled = busy || loading
   return <>
@@ -248,8 +257,11 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                   onClick={() => regenerate(task)}>
                   {task.status === 'awaiting_integration' ? '选择笔记类型' : '重新生成'}
                 </button>}
-                <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>{running ? '取消任务' : '删除记录'}</button>
               </>}
+              {note ? <button className="note-delete" disabled={disabled} onClick={() => removeNote(note)}>删除笔记</button>
+                : task && !task.note_id && <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>
+                  {running ? '取消任务' : '删除记录'}
+                </button>}
             </div>
           </li>
         })}

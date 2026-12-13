@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLibrary, filterLibrary, noteExcerpt } from '../build/tests/library.js'
+import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, noteExcerpt } from '../build/tests/library.js'
 
 test('list excerpts omit the video source and common Markdown syntax, keeping timestamps', () => {
   const text = '视频来源：<https://www.bilibili.com/video/BV1DACxzEEy1/>\n\n## 行前准备\n- **目的地** [00:01:00]\n> [地图](https://example.com)'
@@ -12,6 +12,36 @@ const manual = { ...saved, id: 'm', title: '手写', model: null, content: '', u
 const job = { id: 'j', status: 'completed', title: '原视频', note_id: 'n', note_type: '课程笔记',
   url: 'https://b23.tv/xyz', created_at: '2026-01-01T00:00:00Z' }
 const running = { id: 'r', status: 'transcribing', url: 'https://b23.tv/demo', created_at: '2026-01-03T00:00:00Z' }
+
+test('same-titled notes with and without a task delete only the selected saved version', async (t) => {
+  const older = { ...manual, title: saved.title }
+  const rows = buildLibrary([older, saved], [job])
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([options.method, url, options.headers.get('X-Expected-Account')])
+    return new Response(null, { status: 204 })
+  })
+  for (const row of rows) await deleteSavedNote('reader@example.com', row.note)
+  assert.deepEqual(requests, [saved, older].map((note) => [
+    'DELETE', '/api/notes/' + note.id + '?expected_updated_at=' + encodeURIComponent(note.updated_at), 'reader@example.com',
+  ]))
+})
+
+test('confirmation identifies the selected copy and warns about deletion of its task and unsaved edits', (t) => {
+  const prompts = []
+  globalThis.window = { confirm: (text) => { prompts.push(text); return false } }
+  t.after(() => { delete globalThis.window })
+  assert.equal(confirmNoteDeletion(saved, true), false)
+  assert.ok(prompts[0].includes(saved.title) && prompts[0].includes(formatDate(saved.updated_at)))
+  assert.match(prompts[0], /关联任务.*未保存.*无法撤销/)
+})
+
+test('a stale note version fails without falling back to deleting its task', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: 'Note has changed' }, { status: 409 }))
+  await assert.rejects(deleteSavedNote('reader@example.com', saved), /其他页面修改/)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.match(fetch.mock.calls[0].arguments[0], /^\/api\/notes\/n\?/)
+})
 
 test('model searches follow the displayed label for tasks before a note exists', () => {
   const rows = buildLibrary([saved], [{ ...running, model: 'draft-model' }, { ...job, model: 'old-model' }])
