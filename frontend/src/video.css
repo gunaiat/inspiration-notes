@@ -63,9 +63,7 @@
 .video-custom { display: flex; gap: 12px; align-items: center; }
 .video-custom select { border-radius: 8px; border: 1px solid #dde5df; background: white; font: inherit; padding: 7px; max-width: 68%; color: inherit; }
 .video-options { align-items: baseline; flex-wrap: wrap; }
-.video-options label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
-.video-options input { margin: 0; accent-color: #315e4c; }
-.asr-method { margin: 10px 0 0; text-align: right; color: #577161; font-size: 12px; line-height: 1.7; }
+.asr-method { margin: 10px 0 0; overflow-wrap: anywhere; color: #577161; font-size: 12px; line-height: 1.7; }
 .video-options details { flex: 1; min-width: 140px; }
 .video-options summary { cursor: pointer; font-weight: 550; }
 .video-options textarea { margin-top: 10px; display: block; width: 100%; padding: 12px; border: 1px solid #dde5df; color: inherit; font: inherit; line-height: 1.6; resize: vertical; border-radius: 8px; }

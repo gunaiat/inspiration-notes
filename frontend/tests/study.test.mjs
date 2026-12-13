@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { matchingCues, timedCues } from '../build/tests/videoTimeline.js'
-import { framesApi, imagePath } from '../build/tests/framesApi.js'
-import { placeFrames } from '../build/tests/framePlacement.js'
 import { notesApi } from '../build/tests/notesApi.js'
 import { tasksApi, taskMetrics } from '../build/tests/tasksApi.js'
 
 const account = 'learner@example.com'
 const source = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=3'
-const frame = { id: 'frame/2', seconds: 6, kind: 'manual', text: '<b>示例</b>' }
 const task = { id: 't/x', url: source, status: 'generating', created_at: '2026-12-12T08:30:00Z' }
 
 function requests(t, ...responses) {
@@ -39,61 +36,20 @@ test('a caption update sends its version and index without rewriting the rest of
   await assert.rejects(notesApi.correct(account, 'n/2', 1, 4, '新内容'), /其他页面修改/)
 })
 
-test('timed images follow matching top-level blocks without altering heading and list content', () => {
-  function block(tagName, href) {
-    return { type: 'element', tagName, properties: {}, children: [
-      { type: 'element', tagName: 'a', properties: { href }, children: [] },
-    ] }
-  }
-  const heading = block('h2', source + '&t=5')
-  const other = block('p', source.replace('p=3', 'p=2') + '&t=9')
-  const list = block('ul', source + '&t=10')
-  const root = { type: 'root', children: [heading, other, list] }
-  const images = [0, 9, 10, 30].map(n => ({ ...frame, id: 'f' + n, seconds: n }))
-  placeFrames(root, source, images)
-  assert.deepEqual(root.children.map(x => x.properties.id || x.tagName), ['h2', 'f0', 'f9', 'p', 'ul', 'f10', 'f30'])
-  assert.equal(heading.children.length, 1)
-  assert.ok(!JSON.stringify(root).includes(frame.text))
-  const untimed = { type: 'root', children: [other] }
-  placeFrames(untimed, source, [frame])
-  assert.equal(untimed.children[1].properties.id, frame.id)
-})
-
-test('frame management scopes requests to local note paths, OCR sends no arbitrary images', async t => {
-  const calls = requests(t, Response.json([frame]), Response.json(frame), Response.json([frame]),
-    Response.json({ model: 'demo' }), Response.json(frame), new Response(null, { status: 204 }))
-  const img = new Blob(['jpg'], { type: 'image/jpeg' })
-  const id = 'n/2'
-  const path = '/api/notes/n%2F2/frames'
-  await framesApi.list(account, id)
-  await framesApi.capture(account, id, 6.9, img)
-  await framesApi.scan(account, id)
-  const { model } = await framesApi.model(account)
-  await framesApi.recognize(account, id, frame, model)
-  await framesApi.remove(account, id, frame)
-  assert.equal(imagePath(id, frame), path + '/frame%2F2')
-  assert.equal(calls[1].body, img)
-  assert.equal(calls[1].path, path + '?seconds=6')
-  assert.equal(calls[2].path, path + '/auto')
-  assert.equal(calls[4].headers.get('X-Vision-Model'), model)
-  assert.equal(calls[4].path, path + '/frame%2F2/recognize')
-  assert.equal(calls[4].body, undefined)
-  assert.equal(calls[5].method, 'DELETE')
-  assert.ok(calls.every(x => x.cache === 'no-store'))
-})
-
-test('frame errors are actionable and never display arbitrary upstream messages', async t => {
-  requests(t, new Response('private', { status: 413 }), Response.json({ detail: 'Frame exists' }, { status: 409 }),
-    new Response('private', { status: 502 }))
-  await assert.rejects(framesApi.scan(account, 'n'), /512 MiB/)
-  await assert.rejects(framesApi.capture(account, 'n', 1, new Blob([])), /已有截图/)
-  await assert.rejects(framesApi.recognize(account, 'n', frame, 'demo'), e => /视觉模型/.test(e.message) && !/private/.test(e.message))
+test('generated drafts keep the model separate from the title and later edits only update text', async t => {
+  const note = { id: 'note', title: '课程笔记', content: '要点', model: 'example-model', updated_at: '2026-12-12T08:30:00Z' }
+  const calls = requests(t, Response.json(note), Response.json({ ...note, title: '新标题' }))
+  const created = await notesApi.create(account, { title: note.title, content: note.content, model: note.model })
+  assert.deepEqual(JSON.parse(calls[0].body), { title: note.title, content: note.content, model: note.model })
+  const edited = await notesApi.update(account, created.id, { title: '新标题', content: note.content }, created.updated_at)
+  assert.deepEqual(JSON.parse(calls[1].body), { title: '新标题', content: note.content, expected_updated_at: note.updated_at })
+  assert.equal(edited.model, note.model)
 })
 
 test('resuming uses the accepted task and never submits the current form as a new job', async t => {
   const calls = requests(t, Response.json(task), Response.json(task), Response.json({ ...task, resumable: 'true' }))
-  await tasksApi.generate(account, { url: source, allow_asr: true, precise_asr: true, auto_frames: true }, 4)
-  assert.deepEqual(JSON.parse(calls[0].body), { url: source, allow_asr: true, precise_asr: true, auto_frames: true })
+  await tasksApi.generate(account, { url: source, template_id: 'course' }, 4)
+  assert.deepEqual(JSON.parse(calls[0].body), { url: source, template_id: 'course' })
   await tasksApi.resume(account, task.id)
   assert.equal(calls[1].path, '/api/tasks/t%2Fx/resume')
   assert.equal(calls[1].method, 'POST')

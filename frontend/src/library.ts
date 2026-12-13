@@ -38,7 +38,7 @@ export function filterLibrary(rows: Entry[], filter: LibraryFilter, query: strin
   return rows.filter(({ note, task }) => {
     if ((filter === 'notes' && !note) || (filter === 'tasks' && !task)) return false
     if (filter === 'active' && (!task || !isRunning(task))) return false
-    return !term || [note?.title, task?.title, task?.note_type, task?.url, note?.content]
+    return !term || [note?.title, note?.model, task?.title, task?.note_type, task?.url, note?.content]
       .some((field) => field?.toLowerCase().includes(term))
   })
 }

@@ -1,5 +1,6 @@
 export interface Note {
   id: string
+  model?: string | null
   title: string
   content: string
   created_at: string
@@ -9,6 +10,7 @@ export interface Note {
 export interface NoteInput {
   title: string
   content: string
+  model?: string
 }
 
 export interface VideoSource {

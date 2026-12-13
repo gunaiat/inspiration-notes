@@ -32,9 +32,6 @@ export interface GenerateTaskInput {
   template_id: string
   template: string
   instructions: string
-  allow_asr: boolean
-  precise_asr?: boolean
-  auto_frames?: boolean
   source_note_id?: string
 }
 
@@ -113,11 +110,11 @@ export const tasksApi = {
     request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask)),
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  generate: (account: string, { url, note_type, template_id, template, instructions, allow_asr, precise_asr, auto_frames, source_note_id }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, allow_asr, precise_asr, auto_frames, source_note_id }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id }),
     }, isTask),
   resume: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),

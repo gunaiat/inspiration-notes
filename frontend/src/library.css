@@ -29,7 +29,14 @@
 .library-list li:is([data-status="cancelled"], [data-status="awaiting_integration"]) .library-meta span { color: #58675f; background: #f2f4f2; }
 .library-list li[data-status="failed"] .library-meta span { color: #a04136; background: #fcf0ee; }
 .library-list li[data-status="failed"] .library-message { color: #984938; }
-.library-info h2 { font-size: 16px; line-height: 1.6; margin: 9px 0 0; overflow-wrap: anywhere; }
+.note-heading { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.note-heading h2 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.note-model {
+  max-width: 100%; overflow-wrap: anywhere; border: 1px solid #dce6ef; border-radius: 6px;
+  font-size: 12px; font-weight: 550; line-height: 1.5; background: #f2f6fb; color: #3e6188; padding: 2px 8px;
+}
+.library-info .note-heading { margin-top: 9px; }
+.library-info h2 { font-size: 16px; line-height: 1.6; margin: 0; }
 .library-info h2 button { padding: 0; overflow-wrap: anywhere; }
 .library-info h2 button:hover { color: #307353; text-decoration: underline; text-underline-offset: 4px; }
 .library-info p { margin: 6px 0 0; font-size: 13px; color: #66786f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

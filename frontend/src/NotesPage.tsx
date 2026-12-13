@@ -3,6 +3,7 @@ import { notesApi, type Note, type NoteInput } from './notesApi'
 import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
 import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
 import NoteWorkspace from './NoteWorkspace'
+import NoteTitle from './NoteTitle'
 import './library.css'
 
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
@@ -163,9 +164,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     finally { setBusy(false) }
   }
 
-  const taskMessage = opened && 'id' in opened ? tasks.find((task) => task.note_id === opened.id)?.message : undefined
   if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
-    frameWarning={taskMessage?.startsWith('正文已保存') ? taskMessage : undefined}
     onGenerate={onGenerate}
     onClose={() => setOpened()}
     onSaved={(note) => {
@@ -204,7 +203,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
             {filters[key]} <span>{counts[key]}</span>
           </button>)}
         </div>
-        <input type="search" aria-label="搜索笔记与任务" placeholder="搜索标题、正文或视频链接"
+        <input type="search" aria-label="搜索笔记与任务" placeholder="搜索标题、正文、模型或链接"
           value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="text-button" disabled={disabled} onClick={refresh}>刷新列表</button>
       </div>
@@ -224,10 +223,12 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 {task?.note_type && <strong>{task.note_type}</strong>}
                 <time dateTime={time}>{formatDate(time)}</time>
               </div>
-              <h2>{note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}</h2>
+              <NoteTitle model={note?.model}>
+                {note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}
+              </NoteTitle>
               {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}
               {task?.title && <p title={task.url}>{task.url}</p>}
-              {note && task?.message?.startsWith('正文已保存') && <p className="library-message">{task.message}</p>}
+              {note && task?.message === '已复用系统缓存，笔记已保存' && <p className="library-message">{task.message}</p>}
               {task && taskMetrics(task) && <p className="library-message">{taskMetrics(task)}</p>}
             </div>
             <div className="library-actions">

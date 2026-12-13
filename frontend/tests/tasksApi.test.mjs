@@ -6,7 +6,7 @@ import { notesApi } from '../build/tests/notesApi.js'
 const account = 'alice@example.com'
 const input = {
   url: 'https://www.bilibili.com/video/BV1234567890?p=2',
-  note_type: '课程笔记', template_id: 'course', template: '按知识点整理。', instructions: '保留例题', allow_asr: false,
+  note_type: '课程笔记', template_id: 'course', template: '按知识点整理。', instructions: '保留例题',
 }
 const task = { id: 'a/b', url: input.url, status: 'resolving', created_at: '2026-12-12T08:30:00Z' }
 

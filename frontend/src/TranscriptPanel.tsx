@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type VideoSource } from './notesApi'
+import { videoUrl } from './videoLink'
 import { formatTime, matchingCues, type Cue } from './videoTimeline'
 
 interface Props {
@@ -7,8 +8,6 @@ interface Props {
   id: string
   source: VideoSource
   cues: Cue[]
-  current: number
-  seek: (seconds: number) => void
   onSource: (updated: VideoSource) => void
 }
 
@@ -18,13 +17,13 @@ function highlight(text: string, query: string) {
   return text.split(pattern).map((piece, i) => i % 2 ? <mark key={i}>{piece}</mark> : piece)
 }
 
-const CueList = memo(function CueList({ rows, query, edit, seek }: {
-  rows: ReturnType<typeof matchingCues>; query: string; edit: (index: number) => void; seek: Props['seek']
+const CueList = memo(function CueList({ rows, query, edit, source }: {
+  rows: ReturnType<typeof matchingCues>; query: string; edit: (index: number) => void; source: string
 }) {
   return <ol>{rows.map(({ seconds, text, index }) => <li key={index}>
-    <button className="cue-jump" data-cue={index} onClick={() => seek(seconds)}>
-      <time>{formatTime(seconds)}</time><span>{highlight(text, query)}</span>
-    </button>
+    <a className="cue-jump" href={videoUrl(source, seconds)} target="_blank" rel="noreferrer noopener"
+      title="在 B 站跳转至此处"><time>{formatTime(seconds)}</time></a>
+    <span>{highlight(text, query)}</span>
     <button className="text-button cue-edit" aria-label={'校对第 ' + (index + 1) + ' 条字幕'} onClick={() => edit(index)}>校对</button>
   </li>)}</ol>
 })
@@ -70,9 +69,8 @@ function Correction({ index, account, id, source, cue, onSource, close }: Pick<P
   </dialog>
 }
 
-export default function TranscriptPanel({ source, cues, current, seek, account, id, onSource }: Props) {
+export default function TranscriptPanel({ source, cues, account, id, onSource }: Props) {
   const panel = useRef<HTMLDivElement>(null)
-  const [follow, setFollow] = useState(true)
   const [filter, setFilter] = useState('')
   const [editing, setEditing] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
@@ -85,36 +83,19 @@ export default function TranscriptPanel({ source, cues, current, seek, account, 
     return () => window.clearTimeout(timer)
   }, [notice])
   useLayoutEffect(() => {
-    if (query && panel.current) panel.current.scrollTop = 0
+    if (panel.current) panel.current.scrollTop = 0
   }, [query])
-  useLayoutEffect(() => {
-    const container = panel.current!
-    const item = container.querySelector<HTMLElement>('[data-cue="' + current + '"]')
-    if (!item) return
-    item.setAttribute('aria-current', 'time')
-    if (follow && !query && editing === null) {
-      const top = item.getBoundingClientRect().top - container.getBoundingClientRect().top
-      if (top < 0 || top + item.offsetHeight > container.clientHeight) {
-        container.scrollTop += top - container.clientHeight / 3
-      }
-    }
-    return () => item.removeAttribute('aria-current')
-  }, [current, follow, rows, query, editing])
   return <section className="source-text" aria-label="视频原文">
     <header>
       <input type="search" aria-label="搜索字幕" placeholder="搜索字幕或时间点" maxLength={100} value={filter}
         onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => {
           if (e.key === 'Escape') { e.preventDefault(); setFilter('') }
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing && rows.length) seek(rows[0].seconds)
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) panel.current?.querySelector<HTMLAnchorElement>('a[href]')?.click()
         }} />
       <span role="status">{notice || (query ? '匹配 ' + rows.length + ' 条' : kind + ' · ' + cues.length + ' 条')}</span>
-      <label><input type="checkbox" checked={follow && !query} onChange={(e) => {
-        setFollow(e.target.checked)
-        if (e.target.checked) setFilter('')
-      }} />跟随播放</label>
     </header>
-    <div ref={panel} onWheel={() => setFollow(false)} onTouchMove={() => setFollow(false)}>
-      {rows.length ? <CueList rows={rows} query={query} seek={seek} edit={setEditing} />
+    <div ref={panel}>
+      {rows.length ? <CueList rows={rows} query={query} source={source.url} edit={setEditing} />
         : <p className="notes-empty">没有匹配字幕，试试其他关键词。</p>}
     </div>
     {editing !== null && <Correction index={editing} account={account} id={id} source={source} cue={cues[editing]}
