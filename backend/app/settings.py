@@ -1,7 +1,8 @@
-"""Local admin settings shared by authentication, uploads and AI generation."""
+"""Local admin settings shared by authentication and AI generation."""
 
 from contextlib import closing
 from email.message import EmailMessage
+import json
 import os
 from pathlib import Path
 import re
@@ -53,9 +54,7 @@ class _PublicFields(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     version: int = Field(ge=0)
     registration_enabled: bool
-    upload_limit_mb: int = Field(ge=1, le=4)
     ai_model: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
-    vision_model: str = Field(default="", max_length=128, pattern=r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$")
     mail_backend: Literal["console", "smtp", "disabled"]
     smtp_host: str = Field(max_length=253)
     smtp_port: int = Field(ge=1, le=65535)
@@ -97,7 +96,7 @@ def _environment() -> Settings:
             backend = "disabled"
         port, security = 587, "starttls"
     return Settings(
-        version=0, registration_enabled=True, upload_limit_mb=4,
+        version=0, registration_enabled=True,
         ai_model=os.getenv("INSPIRATION_AI_MODEL", "").strip() or "qwen-plus",
         ai_key=os.getenv("DASHSCOPE_API_KEY", "").strip(),
         mail_backend=backend if backend in ("smtp", "console") else "disabled",
@@ -144,7 +143,12 @@ def _read(db: sqlite3.Connection) -> Settings:
     if row is None:
         raise HTTPException(503, _KEY_ERROR)
     try:
-        return Settings.model_validate_json(local_cipher(db).decrypt(row["ciphertext"]))
+        snapshot = json.loads(local_cipher(db).decrypt(row["ciphertext"]))
+        if isinstance(snapshot, dict):
+            # Read encrypted settings from before the file library and screenshot OCR were removed.
+            snapshot.pop("upload_limit_mb", None)
+            snapshot.pop("vision_model", None)
+        return Settings.model_validate(snapshot)
     except (InvalidToken, ValueError, TypeError):
         raise HTTPException(503, _KEY_ERROR) from None
 
@@ -153,18 +157,9 @@ def registration_enabled() -> bool:
     return _load().registration_enabled
 
 
-def upload_limit_mb() -> int:
-    return _load().upload_limit_mb
-
-
 def ai_configuration() -> tuple[str, str]:
     config = _load()
     return config.ai_key, config.ai_model
-
-
-def vision_configuration() -> tuple[str, str]:
-    config = _load()
-    return config.ai_key, config.vision_model
 
 
 def _merge(current: Settings, update: Settings) -> Settings:
@@ -176,8 +171,6 @@ def _merge(current: Settings, update: Settings) -> Settings:
         update.smtp_password = current.smtp_password
     if "ai_key" not in update.model_fields_set:
         update.ai_key = current.ai_key
-    if "vision_model" not in update.model_fields_set:
-        update.vision_model = current.vision_model
     if update.ai_key and not re.fullmatch(r"[!-~]+", update.ai_key):
         raise HTTPException(422, "请检查百炼 API Key 格式。")
     if update.smtp_host and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", update.smtp_host):

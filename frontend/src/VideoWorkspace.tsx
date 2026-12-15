@@ -41,9 +41,6 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const [templates, setTemplates] = useState<SavedTemplate[]>([])
   const [templateError, setTemplateError] = useState('')
   const [instructions, setInstructions] = useState('')
-  const [allowAsr, setAllowAsr] = useState(true)
-  const [precise, setPrecise] = useState(false)
-  const [illustrate, setIllustrate] = useState(false)
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [checking, setChecking] = useState(0)
   const [statusError, setStatusError] = useState('')
@@ -59,8 +56,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const preset = videoTypes.find((type) => type.id === selection)
   const custom = templates.find((item) => item.id === selection)
   const exhausted = status?.call_limit != null && status.calls >= status.call_limit
-  const useAsr = !source && allowAsr && !!status?.asr_configured
-  const canGenerate = status?.configured && !statusError && !exhausted
+  const cacheable = !source && !!preset && !instructions.trim() && status && !status.personal
+  const canGenerate = status?.configured && !statusError && (!exhausted || cacheable)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -77,11 +74,19 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         if (controller.signal.aborted) return
         setStatusError('')
         setStatus(next)
-      }).catch((err: unknown) => { if (!controller.signal.aborted) setStatusError(message(err)) })
+      }).catch((err: unknown) => {
+        if (controller.signal.aborted) return
+        setStatus(null)
+        setStatusError(message(err))
+      })
+    }
+    function onFocus() {
+      check()
+      setRefresh((n) => n + 1)
     }
     check()
-    window.addEventListener('focus', check)
-    return () => { controller.abort(); window.removeEventListener('focus', check) }
+    window.addEventListener('focus', onFocus)
+    return () => { controller.abort(); window.removeEventListener('focus', onFocus) }
   }, [account, checking])
 
   useEffect(() => {
@@ -128,8 +133,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     try {
       const created = await tasksApi.generate(account, {
         url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
-        template: preset?.prompt ?? custom!.content, instructions, allow_asr: useAsr,
-        source_note_id: source, precise_asr: useAsr && precise, auto_frames: illustrate,
+        template: preset?.prompt ?? custom!.content, instructions, source_note_id: source,
       }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
@@ -220,17 +224,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             <textarea rows={3} maxLength={2000} value={instructions} aria-label="补充要求"
               placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
           </details>
-          {!source && <label><input type="checkbox" checked={useAsr} disabled={!status?.asr_configured} onChange={(event) => setAllowAsr(event.target.checked)} />
-            {status && !status.asr_configured ? '仅支持公开字幕，自动转写需管理员配置百炼' : '无公开字幕时自动转写音频'}</label>}
-          {useAsr && <label><input type="checkbox" checked={precise} onChange={(e) => setPrecise(e.target.checked)} />
-            句级时间戳</label>}
-          <label><input type="checkbox" checked={illustrate} onChange={(e) => setIllustrate(e.target.checked)} />
-            生成图文笔记</label>
         </div>
-        {useAsr && <p className="asr-method">{precise
-          ? '使用百炼 qwen-audio-3.1-asr-flash 返回的句子起点，需开通模型权限，费用可能不同。'
-          : '普通转写约 3 分钟一个时间点。需要逐句跳转时，可勾选「句级时间戳」。'}</p>}
-        {illustrate && <p className="asr-method">临时下载视频（限 512 MiB），在本机筛选最多 12 张截图。无法提取时仍保留正文。</p>}
+        {!source && <p className="asr-method">
+          优先使用公开字幕。{status && !status.asr_configured
+            ? '无字幕时需先在模型设置中配置语音转写。'
+            : status && <>无字幕时，音频将由{status.asr_host}（{status.asr_model}）自动转写并标注时间戳。</>}
+        </p>}
       </fieldset>
 
       {active ? <div className="video-progress" role="status">
@@ -242,19 +241,20 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         <button type="button" disabled={submitting} className="note-secondary" onClick={stop}>停止</button>
       </div> : <>
         {(statusError || status && (!status.configured || exhausted)) && <div className="video-config">
-          <span>{statusError || (!status?.configured ? '尚未配置生成模型。' : '已达到账号的 AI 调用上限。')}
-            {!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
-              : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。'}</span>
+          <span>{statusError || (!status?.configured ? '尚未配置生成模型。' : cacheable ? '已达到调用上限，仍可尝试读取已有的系统缓存。' : '已达到账号的 AI 调用上限。')}
+            {!statusError && (!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
+              : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。')}</span>
           <button type="button" className="text-button" onClick={() => setChecking((n) => n + 1)}>重新检查</button>
         </div>}
         <div className="video-submit">
           <div>
-            <p>{!source && '支持 B 站公开视频和分 P，最长 2 小时。'}原文随笔记保存。长视频分段整理，计 1 次额度，模型服务可能多次计费。</p>
-            {status?.configured && <p>将文字和生成要求发送至{status.personal ? status.provider_host : '百炼'}（{status.model}）。{useAsr && '无字幕时由百炼转写音频。'}
+            <p>{!source && '支持 B 站公开视频和分 P，最长 2 小时。'}原文随笔记保存。新生成计 1 次额度，长视频可能多次调用模型。</p>
+            {cacheable && <p>相同视频和笔记类型可直接复用系统缓存，不扣额度。填写补充要求后将单独生成。</p>}
+            {status?.configured && <p>{cacheable ? '未命中时使用' : '生成使用'}{status.personal ? status.provider_host : '百炼'}（{status.model}）。
               <a href="/?page=models" target="_blank" rel="noopener">切换模型</a></p>}
           </div>
           <button className="note-primary" type="submit" disabled={submitting || !canGenerate || !url.trim() || (!preset && !custom)}>
-            <Icon name="spark" size={19} />{submitting ? '正在提交…' : '生成笔记'}
+            <Icon name="spark" size={19} />{submitting ? '正在提交…' : exhausted && cacheable ? '查找缓存' : '生成笔记'}
           </button>
         </div>
       </>}
@@ -281,8 +281,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
               }
             }}>
               <Icon name={item.template_id && videoIcons[item.template_id] ? item.template_id : 'link'} />
-              <span>{item.title || item.url}</span><small>{item.note_type}</small>
-              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.status === 'completed' && !item.note_id ? '笔记已删除' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
+              <span className="recent-heading">
+                <span className="recent-title" title={item.title || item.url}>{item.title || item.url}</span>
+                {item.model && <span className="note-model" title={'生成模型 · ' + item.model}>{item.model}</span>}
+              </span>
+              <small>{item.note_type}</small>
+              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.message === '已复用系统缓存，笔记已保存' ? '已用缓存' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
             </button>)}</div>}
     </section>
   </div>

@@ -5,7 +5,7 @@ from contextlib import closing
 from fastapi import HTTPException
 import pytest
 
-from app import bilibili, note_sources, notes
+from app import bilibili, note_sources, notes, video_jobs
 from app.database import connect
 
 ALICE = {"X-Expected-Account": "alice@example.com"}
@@ -26,6 +26,57 @@ def link_task(client, note_id):
             (VIDEO.title, note_id, task["id"]),
         )
     return "/api/tasks/" + task["id"]
+
+
+def test_note_deletion_requires_current_version_and_does_not_match_other_tasks_by_url(clients):
+    alice, bob, _ = clients
+    initial = {"title": "同一个视频", "content": "原文"}
+    note = alice.post("/api/notes", json=initial).json()
+    path = "/api/notes/" + note["id"]
+    task = link_task(alice, note["id"])
+    another = alice.post("/api/notes", json=initial).json()
+    retained = link_task(alice, another["id"])
+    foreign = link_task(bob, note["id"])  # Even a stale cross-account reference must remain untouched.
+
+    version = {"expected_updated_at": note["updated_at"]}
+    assert bob.delete(path, headers=BOB, params=version).status_code == 404
+    edited = alice.put(path, headers=ALICE, json={**initial, **version, "content": "修改"}).json()
+    assert alice.delete(path, headers=ALICE, params=version).status_code == 409
+    assert alice.get(task).status_code == 200
+    assert alice.delete(path, headers=ALICE, params={"expected_updated_at": edited["updated_at"]}).status_code == 204
+    assert alice.get(task).status_code == 404
+    assert alice.get("/api/tasks").json() == [alice.get(retained).json()]
+    assert alice.get("/api/notes").json() == [another]
+    assert bob.get(foreign).status_code == 200
+
+
+def test_legacy_deleted_markers_hidden_immediately_and_purged_on_restart(clients):
+    alice = clients[0]
+    marker = "笔记已删除"
+    note_id = alice.post("/api/notes", json={"title": "保留", "content": ""}).json()["id"]
+    with closing(connect()) as db, db:
+        owner = db.execute("SELECT id FROM auth_users WHERE email='alice@example.com'").fetchone()[0]
+        db.executemany(
+            """INSERT INTO tasks (id, status, message, note_id, owner_id, url, created_at) VALUES (?,?,?,?,?,?,?)""",
+            [(*item, owner, URL, "2026-01-01") for item in (
+                ("deleted", "completed", marker, None),
+                ("kept", "completed", marker, note_id),
+                ("unknown", "completed", None, None),
+                ("cancelled", "cancelled", None, None),
+                ("failed", "failed", marker, None),
+                ("bookmark", "awaiting_integration", None, None),
+            )],
+        )
+        db.execute("INSERT INTO video_progress(task_id) VALUES ('deleted')")
+        db.execute("INSERT INTO video_checkpoints VALUES ('deleted', 'request', 0, x'01')")
+    kept = {"kept", "unknown", "cancelled", "failed", "bookmark"}
+    assert {task["id"] for task in alice.get("/api/tasks").json()} == kept
+    assert alice.get("/api/tasks/deleted").status_code == 404
+    video_jobs._recover()
+    with closing(connect()) as db:
+        assert {row["id"] for row in db.execute("SELECT id FROM tasks")} == kept
+        assert not db.execute("SELECT 1 FROM video_progress WHERE task_id='deleted'").fetchone()
+        assert not db.execute("SELECT 1 FROM video_checkpoints WHERE task_id='deleted'").fetchone()
 
 
 def test_source_survives_edits_and_task_deletion_until_note_is_deleted(clients):
@@ -51,7 +102,7 @@ def test_source_survives_edits_and_task_deletion_until_note_is_deleted(clients):
     assert response.headers["Cache-Control"] == "no-store" and response.json() == expected
     metadata = note_sources.get(owner, note.id, include_transcript=False)
     assert metadata.model_dump() == {**expected, "transcript": ""}
-    assert alice.get("/api/notes").json() == [note.model_dump()]
+    assert alice.get("/api/notes").json() == [note.model_dump(exclude_none=True)]
     with closing(connect()) as db:
         data = "\n".join(db.iterdump())
         assert "private-tracker" not in data and "private-token" not in data
@@ -171,7 +222,7 @@ def test_edit_one_cue_keeps_time_and_note_body_and_rejects_stale_or_foreign_writ
     assert res.headers["Cache-Control"] == "no-store"
     assert alice.patch(path, json=payload, headers=ALICE).status_code == 409
     assert note_sources.get(owner, note.id).model_dump() == expected
-    assert alice.get(f"/api/notes/{note.id}").json() == note.model_dump()
+    assert alice.get(f"/api/notes/{note.id}").json() == note.model_dump(exclude_none=True)
     res = alice.patch(path, json={**payload, "index": 2, "expected_version": 1}, headers=ALICE)
     assert res.json()["transcript"] == "[00:00:23] 校正结果\n[00:00:03] 同秒\n[00:00:03] 校正结果"
 

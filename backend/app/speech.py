@@ -1,4 +1,4 @@
-"""Transcribe a public Bilibili DASH audio track with Beijing Bailian ASR."""
+"""Transcribe audio using the chosen Bailian or compatible timestamp service."""
 
 import asyncio
 import base64
@@ -15,12 +15,12 @@ from tempfile import TemporaryDirectory
 import httpx
 import imageio_ffmpeg
 
-from app import bilibili
+from app import bilibili, model_http
+from app.user_models import DEFAULT_ASR_MODEL
 
 _URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 _TIMED_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 _STANDARD = "qwen3-asr-flash"
-_TIMED = "qwen-audio-3.1-asr-flash"
 _MAX_DOWNLOAD = 256 * 1024 * 1024
 _MAX_SECONDS = 7200
 _SEGMENT_SECONDS = 180
@@ -39,8 +39,7 @@ class _Segment:
     start_ms: int
     end_ms: int
 
-    def fingerprint(self, precise: bool) -> str:
-        model = _TIMED if precise else _STANDARD
+    def fingerprint(self, model: str) -> str:
         digest = sha256(f"{model}:{self.start_ms}:{self.end_ms}:".encode())
         digest.update(self.path.read_bytes())
         return digest.hexdigest()
@@ -159,12 +158,52 @@ def _timed_text(output: dict, segment: _Segment) -> str:
     return "\n".join(_cue(segment.start_ms + start, text) for start, text in cues)
 
 
-async def _recognize(transport: httpx.AsyncBaseTransport, segment: _Segment, key: str, precise: bool) -> str:
+async def _compatible(segment: _Segment, base: str, model: str, key: str) -> str:
+    """Convert verbose_json segment offsets (seconds) to the same timeline as Bailian."""
+    body = bytearray()
+    try:
+        async with asyncio.timeout(150), model_http.request(base, key, audio=(model, segment.path.read_bytes())) as response:
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > 2 * 1024 * 1024:
+                    raise SpeechError("语音转写结果过大。")
+                body.extend(chunk)
+        result = json.loads(body)
+        if result.get("error") or not isinstance(result["segments"], list):
+            raise ValueError
+        cues = []
+        for item in result["segments"]:
+            start, end = item["start"], item["end"]
+            if type(start) not in (float, int) or type(end) not in (float, int):
+                raise ValueError
+            start_ms, end_ms = round(start * 1000), round(end * 1000)
+            duration = segment.end_ms - segment.start_ms
+            if not 0 <= start_ms < duration or not start_ms < end_ms <= duration + 1000:
+                raise ValueError
+            text = " ".join(item["text"].split())
+            if text:
+                cues.append((start_ms, text))
+        if not cues and result.get("text", "").strip():
+            raise ValueError
+        cues.sort(key=lambda cue: cue[0])
+        transcript = "\n".join(_cue(segment.start_ms + start, text) for start, text in cues)
+        if key in transcript:
+            raise ValueError
+        transcript.encode("utf-8")
+        return transcript
+    except model_http.ProviderError as exc:
+        raise SpeechError(f"个人语音转写失败。{exc}") from None
+    except (ValueError, OverflowError, TypeError, AttributeError, KeyError, RecursionError):
+        raise SpeechError("个人语音模型未返回有效时间戳，请确认支持 verbose_json 和 segments。") from None
+
+
+async def _recognize(
+    transport: httpx.AsyncBaseTransport, segment: _Segment, key: str, precise: bool, model: str,
+) -> str:
     encoded = base64.b64encode(segment.path.read_bytes()).decode("ascii")
     audio = {"type": "input_audio", "input_audio": {"data": f"data:audio/mpeg;base64,{encoded}"}}
     messages = [{"role": "user", "content": [audio]}]
     payload = {
-        "model": _TIMED,
+        "model": model,
         "input": {"messages": messages},
         "parameters": {"format": "mp3", "sample_rate": "16000", "speaker_diarization_enabled": True},
     } if precise else {"model": _STANDARD, "stream": False, "messages": messages}
@@ -180,7 +219,7 @@ async def _recognize(transport: httpx.AsyncBaseTransport, segment: _Segment, key
             raise SpeechError("百炼语音识别请求受限，请稍后重试或检查可用额度。")
         if response.status_code != 200:
             if precise:
-                raise SpeechError("句级转写失败，请检查百炼模型权限或重新生成时关闭句级定位。")
+                raise SpeechError("句级转写失败，请检查百炼语音模型名称和权限。")
             raise SpeechError("百炼语音识别失败，请检查模型权限或稍后重试。")
         if response.headers.get("content-encoding", "identity").lower() != "identity":
             raise SpeechError(_INVALID_RESPONSE)
@@ -215,9 +254,11 @@ async def transcribe(
     audio_url: str, *, api_key: str, on_progress: Callable[[int, int], Awaitable[None]],
     precise: bool = False, completed: dict[int, str] | None = None,
     on_checkpoint: Callable[[int, str], Awaitable[None]] | None = None,
+    model: str = DEFAULT_ASR_MODEL, base_url: str | None = None,
 ) -> str:
     """Reuse verified segments. Report one-based progress only before new ASR calls."""
     completed = completed or {}
+    fingerprint_model = f"{base_url}/{model}" if base_url else model if precise else _STANDARD
     lines = []
     length = 0
     try:
@@ -232,7 +273,7 @@ async def transcribe(
                 for index, entry in completed.items():
                     digest, separator, value = entry.partition("\n")
                     if (not 1 <= index <= len(parts) or not separator
-                            or digest != parts[index - 1].fingerprint(precise)):
+                            or digest != parts[index - 1].fingerprint(fingerprint_model)):
                         raise SpeechError(_STALE_AUDIO)
                     cached[index] = value
                 for index, segment in enumerate(parts, 1):
@@ -240,9 +281,12 @@ async def transcribe(
                         text = cached[index]
                     else:
                         await on_progress(index, len(parts))
-                        text = await _recognize(transport, segment, api_key, precise)
+                        if base_url:
+                            text = await _compatible(segment, base_url, model, api_key)
+                        else:
+                            text = await _recognize(transport, segment, api_key, precise, model)
                         if on_checkpoint and len(text) <= bilibili.MAX_TRANSCRIPT_CHARS:
-                            await on_checkpoint(index, segment.fingerprint(precise) + "\n" + text)
+                            await on_checkpoint(index, segment.fingerprint(fingerprint_model) + "\n" + text)
                     if not text:
                         continue
                     length += len(text) + bool(lines)
@@ -252,7 +296,7 @@ async def transcribe(
     except (httpx.TimeoutException, TimeoutError):
         raise SpeechError("处理视频音轨超时，请稍后重试或选择较短的视频。") from None
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        raise SpeechError("无法获取音轨或连接百炼，请检查网络后重试。") from None
+        raise SpeechError("无法获取音轨或连接转写服务，请检查网络后重试。") from None
     except (OSError, RuntimeError):
         raise SpeechError("音轨处理失败，请检查本机 FFmpeg 和临时磁盘空间。") from None
     if not lines:

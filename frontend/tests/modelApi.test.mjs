@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deepseekBase, deepseekModels, modelApi, ModelError } from '../build/tests/modelApi.js'
+import { bailianAsrModel, deepseekBase, deepseekModels, modelApi, ModelError } from '../build/tests/modelApi.js'
 
 const account = 'alice@example.com'
 const connection = { version: 3, provider: 'deepseek', base_url: 'https://api.deepseek.com' }
@@ -9,6 +9,8 @@ const saved = { ...draft, api_key_set: true, system_configured: true, system_mod
 const defaultConfig = { ...saved, version: 0, enabled: false, api_key_set: false }
 const custom = { ...draft, provider: 'custom', base_url: 'https://api.example.com/v1', model: 'org/模型:tag' }
 const key = 'private-test-value'
+const asrKey = 'private-speech-value'
+const speech = { model: 'whisper-1', base_url: 'https://speech.example.com/v1' }
 
 function mockFetch(t, ...responses) {
   const requests = []
@@ -100,6 +102,62 @@ test('system mode ignores hidden personal edits and clears the key only when req
   assert.deepEqual(await modelApi.save(account, disabled, hidden, key, true), cleared)
   assert.deepEqual(JSON.parse(requests[0].body), { ...draft, enabled: false })
   assert.deepEqual(JSON.parse(requests[1].body), { ...draft, version: 4, enabled: false, api_key: '' })
+})
+
+test('speech choices preserve personal text settings, use independent keys and can return to system ASR', async (t) => {
+  const bailian = { model: bailianAsrModel }
+  const first = { ...saved, version: 4, asr: bailian }
+  const second = { ...first, version: 5, asr: speech }
+  const third = { ...second, version: 6, asr: { ...speech, model: 'other' } }
+  const reset = { ...saved, version: 7 }
+  const requests = mockFetch(t, Response.json(first), Response.json(second), Response.json(third), Response.json(reset))
+  assert.deepEqual(await modelApi.save(account, saved, first, '', false, undefined, asrKey), first)
+  assert.deepEqual(await modelApi.save(account, first, second, '', false, undefined, ' ' + asrKey + ' '), second)
+  assert.deepEqual(await modelApi.save(account, second, third, '', false), third)
+  assert.deepEqual(await modelApi.save(account, third, reset, '', false, undefined, asrKey), reset)
+  assert.deepEqual(requests.map(({ body }) => JSON.parse(body)), [
+    { ...draft, asr: { ...bailian, api_key: asrKey } },
+    { ...draft, version: 4, asr: { ...speech, api_key: asrKey } },
+    { ...draft, version: 5, asr: third.asr },
+    { ...draft, version: 6, asr: null },
+  ])
+})
+
+test('custom speech model discovery never reuses a text key or a key from another provider', async (t) => {
+  const current = { ...saved, asr: speech }
+  const requests = mockFetch(t, Response.json({ models: [speech.model, speech.model] }), Response.json({ models: [speech.model] }))
+  const changed = { ...speech, base_url: custom.base_url }
+  const manual = { model: bailianAsrModel }
+  for (const [before, next] of [[saved, speech], [current, changed], [current, manual], [{ ...saved, asr: manual }, speech]]) {
+    await assert.rejects(modelApi.asrModels(account, before, next, ''), ModelError)
+    await assert.rejects(modelApi.save(account, before, { ...draft, asr: next }, key, false), ModelError)
+  }
+  await assert.rejects(modelApi.asrModels(account, saved, manual, asrKey), ModelError)
+  assert.deepEqual(await modelApi.asrModels(account, saved, speech, asrKey), [speech.model])
+  assert.deepEqual(await modelApi.asrModels(account, current, speech, ''), [speech.model])
+  const request = { version: saved.version, provider: 'custom', target: 'asr', base_url: speech.base_url }
+  assert.deepEqual(requests.map(({ body }) => JSON.parse(body)), [{ ...request, api_key: asrKey }, request])
+})
+
+test('ASR form rejects malformed settings, credentials in model names and secret echoes', async (t) => {
+  const bad = [null, { model: '' }, { ...speech, api_key: asrKey }, { ...speech, base_url: 'http://localhost' }]
+  const requests = mockFetch(t, ...bad.map((asr) => Response.json({ ...saved, asr })),
+    Response.json({ ...saved, model: asrKey }), Response.json({ ...saved, asr: { model: key } }),
+    Response.json({ models: [asrKey] }))
+  const safeError = (err) => err instanceof ModelError && !err.message.includes(key) && !err.message.includes(asrKey)
+  for (const _ of bad) await assert.rejects(modelApi.get(account), safeError)
+  const input = { ...draft, asr: speech }
+  for (const changes of [
+    { model: asrKey }, { asr: { model: key } }, { asr: { model: asrKey } },
+    { asr: { ...speech, base_url: speech.base_url + '/' + key } }, { asr: { ...speech, base_url: '' } },
+    { asr: { ...speech, base_url: speech.base_url + '/' + asrKey } }, { asr: { model: 'bad id' } },
+  ]) {
+    await assert.rejects(modelApi.save(account, saved, { ...input, ...changes }, key, false, undefined, asrKey), safeError)
+  }
+  assert.equal(requests.length, bad.length)
+  await assert.rejects(modelApi.save(account, saved, input, key, false, undefined, asrKey), safeError)
+  await assert.rejects(modelApi.save(account, saved, input, key, false, undefined, asrKey), safeError)
+  await assert.rejects(modelApi.asrModels(account, saved, speech, asrKey), safeError)
 })
 
 test('never use system credentials, move a stored key to another service, or send malformed inputs', async (t) => {

@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, settings, speech, tasks, timestamps, user_models
-from app import frames, video_checkpoints as checkpoints
+from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, speech, tasks, timestamps, user_models
+from app import video_cache, video_checkpoints as checkpoints
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
+from app.note_layout import format_note
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -33,9 +34,10 @@ class VideoInput(BaseModel):
     template_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     template: str = Field(min_length=1, max_length=20_000, repr=False)
     instructions: str = Field(default="", max_length=2_000, repr=False)
-    allow_asr: bool
-    precise_asr: bool = False
-    auto_frames: bool = False
+    allow_asr: bool = True
+    precise_asr: bool = True
+    # Accept old clients and encrypted checkpoints. Never fetch the video stream.
+    auto_frames: bool = Field(default=False, exclude=True)
     source_note_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
 
     @field_validator("url")
@@ -49,6 +51,9 @@ class _Request(BaseModel):
     payload: VideoInput
     model: str
     base_url: str | None
+    asr_model: str = user_models.DEFAULT_ASR_MODEL
+    asr_base_url: str | None = None
+    personal_asr: bool = False
 
 
 @dataclass(repr=False)
@@ -56,15 +61,25 @@ class _Work:
     payload: VideoInput
     config: user_models.ModelConfig
     source: note_sources.Source | None
+    recognizer: user_models.ModelConfig
     asr: dict[int, str] = field(default_factory=dict)
     chapters: dict[int, str] = field(default_factory=dict)
     final: str | None = None
+
+    @property
+    def preset(self) -> str | None:
+        p = self.payload
+        if (self.config.base_url or self.recognizer.personal_asr or p.source_note_id or p.instructions
+                or not p.allow_asr or not p.precise_asr):
+            return None
+        return video_cache.preset_key(p.template_id, p.note_type, p.template)
 
 
 def _recover() -> None:
     # A local server restart loses in-memory workers. Never automatically repeat a paid request.
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        tasks.purge_deleted_notes(db)
         # Drop the last unfinished interval rather than counting downtime. Explicit confirmation
         # is still required to submit another request, including after a hard shutdown.
         db.execute(
@@ -112,32 +127,39 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
     config = user_models.configuration(owner, expected_version=version)
     if not config.api_key:
         raise HTTPException(503, "请先在模型设置中配置生成模型。")
-    _check_limit(owner)
+    recognizer = user_models.asr_configuration(owner, expected_version=version)
     source = None
     if payload.source_note_id:
         source = note_sources.get(owner, payload.source_note_id)
         if not source or not source.transcript or source.url != payload.url:
             # Never silently switch a reuse request to billable transcription.
             raise HTTPException(409, "Source unavailable")
+    work = _Work(payload, config, source, recognizer)
+    # A complete cache hit is available even when the account has no paid calls left.
+    if not work.preset:
+        _check_limit(owner)
     task = tasks.Task(
         id=str(uuid4()), url=payload.url, status="resolving", created_at=timestamps.now(),
-        note_type=payload.note_type, template_id=payload.template_id,
-        message="正在读取已保存的原文" if source else "正在解析视频和查找字幕",
+        note_type=payload.note_type, template_id=payload.template_id, model=config.model,
+        message="正在查找系统缓存" if work.preset else "正在读取已保存的原文" if source else "正在解析视频和查找字幕",
     )
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _ensure_idle(db, owner)
         db.execute(
-            "INSERT INTO tasks (id,owner_id,url,status,created_at,note_type,template_id,message) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message),
+            "INSERT INTO tasks (id,owner_id,url,status,created_at,note_type,template_id,message,model) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (task.id, owner, task.url, task.status, task.created_at, task.note_type, task.template_id, task.message, task.model),
         )
         db.execute("INSERT INTO video_progress(task_id, running_since) VALUES(?,?)", (task.id, time()))
-        request = _Request(payload=payload, model=config.model, base_url=config.base_url)
+        request = _Request(
+            payload=payload, model=config.model, base_url=config.base_url, asr_model=recognizer.model,
+            asr_base_url=recognizer.base_url, personal_asr=recognizer.personal_asr,
+        )
         checkpoints.write(db, owner, task.id, "request", request.model_dump_json())
         if source:
             checkpoints.write(db, owner, task.id, "source", source.model_dump_json())
-    return task, _Work(payload, config, source)
+    return task, work
 
 
 def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
@@ -171,17 +193,25 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
         except (ValueError, KeyError):
             raise HTTPException(409, "Source unavailable") from None
         config = user_models.configuration(owner)
+        recognizer = user_models.asr_configuration(owner, expected_version=config.version)
         if final is None:
             if (config.model, config.base_url) != (request.model, request.base_url):
                 raise HTTPException(409, "Model changed")
             if not config.api_key:
                 raise HTTPException(503, "请先在模型设置中配置生成模型。")
+        else:
+            # This draft was already written by the original model. No new call is needed.
+            config = user_models.ModelConfig("", request.model, request.base_url, config.version)
+        if not source and (request.asr_model, request.asr_base_url, request.personal_asr) != (
+            recognizer.model, recognizer.base_url, recognizer.personal_asr,
+        ):
+            raise HTTPException(409, "Model changed")
         if not row["charged"]:
             _check_limit(owner)
-        db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务' WHERE id=?", (task_id,))
+        db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务', model=? WHERE id=?", (request.model, task_id))
         checkpoints.tick(db, task_id, running=True)
     return tasks.get_task(task_id, owner), _Work(
-        request.payload, config, source, parts.get("asr", {}), parts.get("chapter", {}), final,
+        request.payload, config, source, recognizer, parts.get("asr", {}), parts.get("chapter", {}), final,
     )
 
 
@@ -208,8 +238,8 @@ def _update(owner: str, task_id: str, state: str, message: str, video: bilibili.
 
 
 def _save(
-    owner: str, task_id: str, source: note_sources.Source, markdown: str, template_id: str,
-    images: list[tuple[int, bytes]] | None, message: str,
+    owner: str, task_id: str, source: note_sources.Source, markdown: str, work: _Work,
+    cached_model: str | None = None,
 ) -> None:
     first, _, body = markdown.strip().partition("\n")
     heading = re.fullmatch(r"#[ \t]+(.{1,200})", first.strip())
@@ -225,27 +255,66 @@ def _save(
             return
         if not db.execute("SELECT 1 FROM auth_users WHERE id=? AND is_active=1", (owner,)).fetchone():
             raise HTTPException(401, "账号已停用。")
-        saved = notes.insert_note(db, note, owner)
+        model = cached_model or work.config.model
+        saved = notes.insert_note(db, note, owner, model=model)
         video = bilibili.Video(source.title, source.url, source.duration)
-        note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, template_id, precise=source.precise)
-        if images:
-            frames.insert_images(db, saved.id, "auto", images)
+        note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
+                          precise=source.precise)
+        if preset := work.preset:
+            if not cached_model:
+                video_cache.publish(db, source, preset, model, markdown)
+            video_cache.remember_alias(db, work.payload.url, source.url)
+        message = video_cache.HIT if cached_model else "笔记已保存"
         checkpoints.finish(db, owner, task_id)
         db.execute(
-            "UPDATE tasks SET status='completed', message=?, note_id=? WHERE id=? AND owner_id=?",
-            (message, saved.id, task_id, owner),
+            "UPDATE tasks SET status='completed', message=?, note_id=?, model=? WHERE id=? AND owner_id=?",
+            (message, saved.id, model, task_id, owner),
         )
 
 
 async def _process(owner: str, task_id: str, work: _Work) -> None:
+    preset = work.preset
+    if not preset or work.source or work.asr:
+        return await _generate(owner, task_id, work)
+
+    async def restore(snapshot: video_cache.Snapshot | None) -> bool:
+        if not snapshot or not snapshot.markdown or not snapshot.model:
+            return False
+        source = snapshot.source
+        video = bilibili.Video(source.title, source.url, source.duration)
+        if await run_in_threadpool(_update, owner, task_id, "generating", "正在保存缓存笔记", video):
+            await run_in_threadpool(_save, owner, task_id, source, snapshot.markdown, work, snapshot.model)
+        return True
+
+    # Hits never wait for another template being generated for this video.
+    previous = await run_in_threadpool(video_cache.lookup, work.payload.url, preset)
+    if await restore(previous):
+        return
+    resolved = None
+    if previous:
+        canonical = previous.source.url
+    else:
+        resolved = await bilibili.resolve(work.payload.url)
+        canonical = resolved.url
+    async with video_cache.serialize(canonical):
+        cached = await run_in_threadpool(video_cache.lookup, canonical, preset)
+        if await restore(cached):
+            return
+        if cached:
+            work.source = cached.source.model_copy(update={"template_id": work.payload.template_id})
+        await run_in_threadpool(_check_limit, owner)
+        await _generate(owner, task_id, work, resolved)
+
+
+async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Video | None = None) -> None:
     payload, config, source = work.payload, work.config, work.source
     if source:
         video = bilibili.Video(source.title, source.url, source.duration, transcript=source.transcript)
     else:
-        video = await bilibili.resolve(payload.url)
+        video = resolved or await bilibili.resolve(payload.url)
     text = video.transcript
     if not text and not payload.allow_asr:
-        raise bilibili.VideoError("未找到公开字幕，请开启自动转写后重试。")
+        raise bilibili.VideoError("未找到公开字幕，请重新提交视频并使用自动转写。")
 
     async def progress(state: str, message: str) -> None:
         if not await run_in_threadpool(_update, owner, task_id, state, message, video):
@@ -265,12 +334,13 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
         await run_in_threadpool(checkpoints.store, owner, task_id, "asr", data, index)
 
     if not text:
-        asr_key = (await run_in_threadpool(settings.ai_configuration))[0] if config.base_url else config.api_key
-        if not asr_key:
-            raise speech.SpeechError("视频没有公开字幕，自动转写需要管理员配置百炼语音识别。")
+        asr = work.recognizer
+        if not asr.api_key:
+            raise speech.SpeechError("视频没有公开字幕，请在模型设置中配置语音识别或联系管理员。")
         await progress("transcribing", "未找到公开字幕，正在提取音轨")
         text = await speech.transcribe(
-            video.audio_url, api_key=asr_key, on_progress=recognize, precise=payload.precise_asr,
+            video.audio_url, api_key=asr.api_key, model=asr.model, base_url=asr.base_url,
+            on_progress=recognize, precise=payload.precise_asr or asr.personal_asr,
             completed=work.asr, on_checkpoint=segment,
         )
     if not text.strip() or len(text) > bilibili.MAX_TRANSCRIPT_CHARS:
@@ -291,10 +361,11 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
         source = note_sources.Source(
             title=video.title, url=video.url, duration=video.duration, transcript=text,
             kind="captions" if video.transcript else "asr", template_id=payload.template_id,
-            precise=not video.transcript and payload.precise_asr,
+            precise=not video.transcript and (payload.precise_asr or work.recognizer.personal_asr),
         )
+    if not work.source or (work.preset and not work.chapters and not work.final):
         await run_in_threadpool(checkpoints.store, owner, task_id, "source", source.model_dump_json())
-    markdown = work.final
+    markdown = format_note(work.final) if work.final is not None else None
     if markdown is None:
         if not charged:
             await run_in_threadpool(checkpoints.charge, owner, task_id)
@@ -304,21 +375,7 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
             completed=work.chapters, on_chapter=chapter,
         )
         await run_in_threadpool(checkpoints.store, owner, task_id, "final", markdown)
-    images = None
-    message = "笔记已保存"
-    if payload.auto_frames:
-        await generating("正文已完成，正在提取关键画面")
-        try:
-            images = await frames.extract_images(owner, task_id, source)
-            message = f"笔记已保存，已插入 {len(images)} 张关键画面"
-        except HTTPException as exc:
-            # Image extraction is optional. Never lose a complete paid result for an unavailable MP4.
-            reason = {
-                413: "视频超过 512 MiB", 422: "没有可用画面", 429: "另一任务正在提取画面",
-                502: "无法直接读取视频", 503: "无法处理视频文件", 504: "提取画面超时",
-            }.get(exc.status_code, "提取画面失败")
-            message = f"正文已保存。{reason}，可在「关键画面」中重试或手动截图。"
-    await run_in_threadpool(_save, owner, task_id, source, markdown, payload.template_id, images, message)
+    await run_in_threadpool(_save, owner, task_id, source, markdown, work)
 
 
 async def _run(owner: str, task_id: str, work: _Work) -> None:

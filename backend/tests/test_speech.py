@@ -75,6 +75,40 @@ def timed(*sentences):
     return httpx.Response(200, json={"output": {"sentences": list(sentences)}})
 
 
+def test_personal_compatible_transcription_posts_only_mp3_and_uses_actual_offsets(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    resolve = AsyncMock(side_effect=lambda url: url.copy_with(host="8.8.8.8"))
+    monkeypatch.setattr(speech.model_http, "_pinned_url", resolve)
+    response = {"segments": [{"start": 0.3, "end": 0.8, "text": " 起点 "}]}
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio),
+                         *(httpx.Response(200, json=response) for _ in range(3)))
+    base = "https://voice.example.org/v1/audio/transcriptions"
+    text = asyncio.run(transcribe(precise=True, base_url=base, model="test-speech"))
+    assert text == "[00:00:00] 起点\n[00:00:02] 起点\n[00:00:04] 起点"
+    assert len(calls) == 4 and "authorization" not in calls[0].headers
+    for request in calls[1:]:
+        assert request.headers["Host"] == request.extensions["sni_hostname"] == "voice.example.org"
+        assert str(request.url) == "https://8.8.8.8/v1/audio/transcriptions"
+        assert request.headers["authorization"] == "Bearer " + KEY
+        assert request.headers["content-type"].startswith("multipart/form-data")
+        assert all(value in request.content for value in (b"test-speech", b"audio.mp3", b"verbose_json", b"segment"))
+        assert b"private-signature" not in request.content and KEY.encode() not in request.content
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(401, text=KEY), httpx.Response(200, json={"text": "无时间戳"}),
+    httpx.Response(200, json={"segments": [{"start": 0, "end": 1, "text": KEY}]}),
+    httpx.Response(200, json={"segments": [{"start": -1, "end": 1, "text": "错误"}]}),
+    httpx.Response(200, json={"segments": [{"start": 0, "end": 99, "text": "错误"}]}),
+])
+def test_personal_asr_errors_are_private_without_provider_fallback(monkeypatch, audio, response):
+    monkeypatch.setattr(speech.model_http, "_pinned_url", AsyncMock(side_effect=lambda url: url))
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
+    with pytest.raises(speech.SpeechError) as exc:
+        asyncio.run(transcribe(precise=True, base_url="https://voice.example.org/v1", model="test-speech"))
+    assert len(calls) == 2 and KEY not in str(exc.value) and "个人语音" in str(exc.value)
+
+
 def test_precise_asr_uses_real_sentence_offsets_and_does_not_send_urls(monkeypatch, audio):
     monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
     last = {"text": "尾句", "sentence": sentence(550, "尾句")}

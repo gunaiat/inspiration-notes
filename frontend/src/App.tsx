@@ -4,7 +4,6 @@ import ModelSettings from './ModelSettings'
 import NotesPage from './NotesPage'
 import VideoWorkspace from './VideoWorkspace'
 import TemplatesPage from './TemplatesPage'
-import FilesPage from './FilesPage'
 import TranscriptImport from './TranscriptImport'
 import type { Note, NoteInput } from './notesApi'
 import LoginPage, { AdminAccessDenied } from './LoginPage'
@@ -12,13 +11,12 @@ import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
 
-type Page = 'overview' | 'notes' | 'templates' | 'files' | 'models'
-type IconName = 'spark' | 'grid' | 'note' | 'template' | 'folder' | 'sliders'
+type Page = 'overview' | 'notes' | 'templates' | 'models'
+type IconName = 'spark' | 'grid' | 'note' | 'template' | 'sliders'
 
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'overview', label: '工作台', icon: 'grid' },
   { id: 'notes', label: '我的笔记', icon: 'note' },
-  { id: 'files', label: '文件库', icon: 'folder' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
   { id: 'models', label: '模型设置', icon: 'sliders' },
 ]
@@ -29,7 +27,6 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
     note: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
     sliders: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
-    folder: <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" />,
     template: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M12.5 8H17M12.5 12H17" /></>,
   }
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
@@ -55,7 +52,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
   }, [])
   const startVideo = (url: string, type?: string, source?: string) =>
     setView({ page: 'overview', videoUrl: url, templateId: type, sourceNoteId: source })
-  const [importSource, setImportSource] = useState<{ url?: string; file?: File } | null>(null)
+  const [importSource, setImportSource] = useState<{ url?: string } | null>(null)
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
@@ -107,7 +104,6 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
           opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
-        {page === 'files' && <FilesPage accountEmail={session.email} onBlockChange={onBlockChange} onImport={(file) => setImportSource({ file })} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id, sourceNoteId)} />}
         {!opened && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
       </div>
@@ -115,7 +111,6 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     {importSource && <TranscriptImport
       accountEmail={session.email}
       isAdmin={session.is_admin}
-      initialFile={importSource.file}
       sourceUrl={importSource.url}
       onCancel={() => setImportSource(null)}
       onImport={openDraft}

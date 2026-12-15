@@ -39,10 +39,10 @@ def run_note(monkeypatch):
     return run
 
 
-def test_short_input_keeps_original_call_and_output(run_note):
+def test_short_input_keeps_original_call_and_separates_blocks(run_note):
     text = "甲" * 12_000
     answer = "# 标题\n\n## 要点\n完整正文。\n"
-    assert run_note([(answer, None)], text=text) == answer
+    assert run_note([(answer, None)], text=text) == "# 标题\n\n## 要点\n\n完整正文。"
     run_note.progress.assert_not_awaited()
     run_note.usage.assert_awaited_once_with(None)
     bailian.stream.assert_called_once_with(
@@ -51,12 +51,12 @@ def test_short_input_keeps_original_call_and_output(run_note):
     )
 
 
-def test_short_and_long_notes_only_link_verified_cues_in_either_time_format(run_note):
+def test_short_and_long_notes_drop_playback_cues_but_keep_actual_times(run_note):
     draft = "# 概览\n[00:03] 真实起点 [05:33] [00:00:02] 例会在 15:00"
     short = run_note([(draft, USAGE)], text=FIRST)
     long = run_note([(draft, USAGE), ("# 第二章\n细节", USAGE), (draft, USAGE)])
     for note in (short, long):
-        assert "[00:00:03] 真实起点" in note and "15:00" in note
+        assert "真实起点" in note and "15:00" in note and "[00:" not in note
         assert "[05:33]" not in note and "[00:00:02]" not in note
 
 
@@ -79,25 +79,25 @@ def test_split_prefers_whole_cues_then_paragraphs_then_sentences():
         assert long_notes._split(first + SECOND) == [first, SECOND]
 
 
-def test_timed_chapters_keep_details_and_use_only_real_cue_times(run_note):
+def test_timed_chapters_keep_details_without_sending_cues_or_inserting_time_headings(run_note):
     note = run_note([
         ("# [00:00:09] 现象\n\n## 观察\n[00:00:03] 数据一", USAGE),
         ("# 解释\n[00:00:03] 数据二", None),
         ("# 总题\n\n## 摘要\n[01:05:21] 全片结论 [01:23:00]", USAGE),
     ])
     requests = [c.kwargs for c in bailian.stream.call_args_list]
-    assert [request["text"] for request in requests[:-1]] == [FIRST, SECOND]
+    assert [request["text"] for request in requests[:-1]] == [FIRST[11:], SECOND[11:]]
     for request in requests:
         assert request["api_key"] == CONFIG.api_key and request["base_url"] == CONFIG.base_url
         assert request["model"] == CONFIG.model and request["template"] == TEMPLATE
         assert REQUIREMENTS in request["instructions"]
         assert CONFIG.api_key not in request["text"] + request["instructions"]
     material = requests[-1]["text"]
-    assert all(value in material for value in ("数据一", "数据二", "[00:00:03]", "[01:05:21]"))
+    assert all(value in material for value in ("数据一", "数据二")) and "[00:" not in material and "[01:" not in material
     assert "私人字幕" not in material
-    assert note.startswith("# 总题\n\n## 摘要\n[01:05:21] 全片结论")
-    assert "## [00:00:03] 现象\n\n### 观察\n[00:00:03] 数据一" in note
-    assert note.endswith("## [01:05:21] 解释\n\n数据二")
+    assert note.startswith("# 总题\n\n## 摘要\n\n全片结论")
+    assert "## 现象\n\n### 观察\n\n数据一" in note
+    assert note.endswith("## 解释\n\n数据二")
     assert all(value not in note for value in ("[01:23:00]", "[00:00:09]", "私人字幕", CONFIG.api_key))
     assert run_note.usage.await_args_list == [call(USAGE), call(None), call(USAGE)]
     assert run_note.progress.await_args_list == [
@@ -105,7 +105,7 @@ def test_timed_chapters_keep_details_and_use_only_real_cue_times(run_note):
     ]
 
 
-def test_oversized_cue_uses_one_real_time_and_bounded_synthesis_for_every_chapter(run_note):
+def test_oversized_cue_strips_time_and_bounds_synthesis_for_every_chapter(run_note):
     source = "[00:00:42] ".ljust(240_000, "甲")
     parts = long_notes._split(source)
     assert "".join(parts) == source
@@ -113,11 +113,11 @@ def test_oversized_cue_uses_one_real_time_and_bounded_synthesis_for_every_chapte
     replies = [(f"# 主题{i}\n观点{i}。\n" + "乙" * 2000 + f"细节{i}。", USAGE) for i in range(len(parts))]
     note = run_note([*replies, ("# 标题\n摘要", USAGE)], text=source)
     assert bailian.stream.call_count == run_note.usage.await_count == len(parts) + 1
-    assert "".join(c.kwargs["text"] for c in bailian.stream.call_args_list[:-1]) == source
+    assert "".join(c.kwargs["text"] for c in bailian.stream.call_args_list[:-1]) == source[11:]
     material = bailian.stream.call_args.kwargs["text"]
     assert len(material) <= 12_000
     for i in range(len(parts)):
-        assert f"## [00:00:42] 主题{i}\n" in note and f"细节{i}。" in note
+        assert f"## 主题{i}\n" in note and f"细节{i}。" in note
         assert f"观点{i}。" in material
 
 
@@ -128,15 +128,15 @@ def test_boundary_does_not_promote_inline_time_or_rewrite_fenced_code(run_note):
         ("# 上篇\n正文", USAGE), (f"# 下篇\n[00:05:00] 演示\n{example}\n## 实验\n结果", USAGE),
         ("# 标题\n摘要", USAGE),
     ], text=source)
-    assert "## [00:03:00] 下篇" in note and "[00:05:00]" not in note
-    assert example + "\n### 实验\n结果" in note
+    assert "## 下篇" in note and "[00:" not in note
+    assert example + "\n\n### 实验\n\n结果" in note
 
 
 def test_brief_returns_global_summary_only_and_untimed_text_gets_no_fake_links(run_note):
     note = run_note([
         ("# 开篇\n要点甲", USAGE), ("# 结尾\n要点乙", USAGE), ("# 速读\n结论。[00:00:00]", USAGE),
     ], text="文" * 12_001, note_type="精华速读", brief=True)
-    assert note == "# 速读\n结论。"
+    assert note == "# 速读\n\n结论。"
     material = bailian.stream.call_args.kwargs["text"]
     assert "要点甲" in material and "要点乙" in material
     assert "200 字" in bailian.stream.call_args.kwargs["instructions"]

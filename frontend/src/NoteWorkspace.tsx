@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput, type VideoSource } from './notesApi'
+import { confirmNoteDeletion, deleteSavedNote } from './library'
 
 const NoteReader = lazy(() => import('./NoteReader'))
 const VideoReader = lazy(() => import('./VideoReader'))
@@ -7,7 +8,6 @@ const VideoReader = lazy(() => import('./VideoReader'))
 interface Props {
   accountEmail: string
   initial: Note | NoteInput
-  frameWarning?: string
   onBlockChange: (dirty: boolean, busy: boolean) => void
   onClose: () => void
   onSaved: (note: Note) => void
@@ -15,7 +15,7 @@ interface Props {
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, frameWarning, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
+export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -27,6 +27,7 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
   const [sourceError, setSourceError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const noteId = saved?.id
+  const model = saved ? saved.model : initial.model
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.fullscreenElement) close()
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) close()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -83,7 +84,7 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
     try {
       const note = saved
         ? await notesApi.update(accountEmail, saved.id, input, saved.updated_at)
-        : await notesApi.create(accountEmail, input)
+        : await notesApi.create(accountEmail, { ...input, model: initial.model ?? undefined })
       setSaved(note)
       setDraft({ title: note.title, content: note.content })
       onSaved(note)
@@ -94,12 +95,11 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
   }
 
   async function remove() {
-    if (!saved || busy) return
-    if (!window.confirm(dirty ? '确定删除这篇笔记吗？未保存的修改也会丢失。' : '确定删除这篇笔记吗？此操作无法撤销。')) return
+    if (!saved || busy || !confirmNoteDeletion(saved, dirty)) return
     setBusy(true)
     setError('')
     try {
-      await notesApi.remove(accountEmail, saved.id, saved.updated_at)
+      await deleteSavedNote(accountEmail, saved)
       onDeleted(saved.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除笔记失败，请重试。')
@@ -132,7 +132,7 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
     </header>
     {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
       <VideoReader id={noteId} title={draft.title} content={draft.content} source={source} account={accountEmail} onSource={setSource}
-        frameWarning={frameWarning}
+        model={model}
         onGenerate={() => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
           onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)
@@ -144,7 +144,7 @@ export default function NoteWorkspace({ accountEmail, initial, frameWarning, onB
           <button onClick={() => setAttempt((n) => n + 1)}>重试</button></p>}
         {reading ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
           {noteId && source === undefined ? <p className="notes-empty" role="status">正在打开笔记…</p>
-            : <NoteReader noteId={noteId} title={draft.title || '未命名笔记'} content={draft.content} />}
+            : <NoteReader noteId={noteId} model={model} title={draft.title || '未命名笔记'} content={draft.content} />}
         </Suspense> : <section className="note-editor" aria-label="编辑笔记">
           <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
           <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字"
