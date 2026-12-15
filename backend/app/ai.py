@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Send
 
-from app import ai_usage, bailian, settings, user_models
+from app import ai_usage, bailian, user_models
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -42,6 +42,8 @@ class AIStatus(BaseModel):
     personal: bool
     provider_host: str
     asr_configured: bool
+    asr_model: str
+    asr_host: str
     model: str
     model_version: int
     call_limit: int | None
@@ -56,10 +58,12 @@ class AIStatus(BaseModel):
 def get_status(response: Response, owner_id: str = Depends(require_user)) -> AIStatus:
     response.headers["Cache-Control"] = "no-store"
     config = user_models.configuration(owner_id)
+    asr = user_models.asr_configuration(owner_id, expected_version=config.version)
     return AIStatus(
         configured=bool(config.api_key), model=config.model, model_version=config.version,
         personal=bool(config.base_url), provider_host=urlsplit(config.base_url).netloc if config.base_url else "",
-        asr_configured=bool(settings.ai_configuration()[0] if config.base_url else config.api_key),
+        asr_configured=bool(asr.api_key), asr_model=asr.model,
+        asr_host=urlsplit(asr.base_url).netloc if asr.base_url else "个人百炼" if asr.personal_asr else "系统百炼",
         **ai_usage.for_account(owner_id),
     )
 

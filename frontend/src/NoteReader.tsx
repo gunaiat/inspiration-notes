@@ -1,26 +1,21 @@
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import NoteTitle from './NoteTitle'
 import { playbackLinks } from './videoLink'
-import { activeCue, linkedTime, readProgress, savePosition } from './videoTimeline'
+import { readProgress, savePosition } from './videoTimeline'
 import './reader.css'
 
 // Changes to the current section should never re-parse the Markdown.
 interface BodyProps {
   content: string
   source?: string
-  seek?: (seconds: number) => void
 }
 
-const NoteBody = memo(function NoteBody({ content, source, seek }: BodyProps) {
+const NoteBody = memo(function NoteBody({ content, source }: BodyProps) {
   return <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
     img: ({ alt }) => <span>{alt}</span>,
     a: ({ href, children }) => {
-      const seconds = source && linkedTime(source, href)
-      if (seek && typeof seconds === 'number') {
-        return <button className="note-time" data-seconds={seconds} onClick={() => seek(seconds)}>{children}</button>
-      }
       return href && /^https?:\/\//.test(href)
         ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
         : <span>{children}</span>
@@ -43,7 +38,7 @@ function readOutline(article: HTMLElement) {
   // The rendered headings already account for fenced code, setext headings and inline formatting.
   for (const heading of article.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')) {
     const label = heading.textContent.trim()
-    if (!label || heading === article.firstElementChild || heading.matches('.sr-only')) continue
+    if (!label || heading.closest('.note-heading')) continue
     const section: Section = { index: sections.length, heading, label, children: [] }
     while (ancestors.length && ancestors.at(-1)!.heading.tagName >= heading.tagName) ancestors.pop()
     const siblings = ancestors.at(-1)?.children ?? roots
@@ -69,12 +64,11 @@ function sectionAt(scroll: HTMLElement, sections: Section[], offset: number) {
 
 interface ReaderProps extends BodyProps {
   title: string
+  model?: string | null
   noteId?: string
-  time?: number
-  rail?: HTMLElement | null
 }
 
-export default function NoteReader({ title, content, noteId, source, time, seek, rail }: ReaderProps) {
+export default function NoteReader({ title, content, noteId, model, source }: ReaderProps) {
   const article = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -85,22 +79,19 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
   const [expanded, setExpanded] = useState(true)
   const [height, setHeight] = useState(0)
   const jumpPosition = useRef<number | null>(null)
-  const timeline = useRef<{ seconds: number; button: HTMLElement; section: number }[]>([])
-  const [playing, setPlaying] = useState(-1)
 
   useLayoutEffect(() => {
     const scroll = article.current!.closest<HTMLElement>('.note-scroll')
     if (!scroll || !noteId) return
-    scroll.scrollTop = readProgress(noteId).scroll
+    scroll.scrollTop = readProgress(noteId)
     let last = scroll.scrollTop
     let timer = 0
     const save = () => {
       window.clearTimeout(timer)
-      savePosition(noteId, 'scroll', last)
+      savePosition(noteId, last)
     }
     const changed = () => {
       if (scroll.hidden) return
-      setPlaying(-1)
       last = scroll.scrollTop
       window.clearTimeout(timer)
       timer = window.setTimeout(save, 500)
@@ -118,14 +109,6 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     const body = article.current!
     const scroll = body.closest<HTMLElement>('.note-scroll')
     const { roots, sections } = readOutline(body)
-    const headings = new Map(sections.map(({ heading, index }) => [heading, index]))
-    let section = -1
-    timeline.current = []
-    for (const item of body.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6,button[data-seconds]')) {
-      section = headings.get(item) ?? section
-      if (item.dataset.seconds) timeline.current.push({ seconds: Number(item.dataset.seconds), button: item, section })
-    }
-    timeline.current.sort((a, b) => a.seconds - b.seconds)
     setOutline(roots)
     if (!scroll || !sections.length) return
 
@@ -139,35 +122,25 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     }
     const measure = () => {
       if (scroll.hidden) return
-      const isNarrow = !rail && scroll.offsetWidth < 700
+      const isNarrow = scroll.offsetWidth < 700
       if (narrow !== isNarrow) {
         narrow = isNarrow
         setCompact(narrow)
         setExpanded(!narrow)
       }
-      setHeight(rail ? rail.clientHeight : scroll.clientHeight)
+      setHeight(scroll.clientHeight)
       trackSection()
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(scroll)
     observer.observe(body)
-    if (rail) observer.observe(rail)
     scroll.addEventListener('scroll', trackSection)
     return () => {
       observer.disconnect()
       scroll.removeEventListener('scroll', trackSection)
     }
-  }, [title, content, source, rail])
-
-  useLayoutEffect(() => {
-    const markers = timeline.current
-    const cue = time === undefined ? undefined : markers[activeCue(markers, time)]
-    setPlaying(cue?.section ?? -1)
-    if (!cue) return
-    cue.button.setAttribute('aria-current', 'time')
-    return () => cue.button.removeAttribute('aria-current')
-  }, [time, content, source, rail])
+  }, [title, content, source])
 
   useLayoutEffect(() => {
     const panel = list.current
@@ -176,7 +149,7 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     const top = selected.getBoundingClientRect().top - panel.getBoundingClientRect().top
     if (top < 0) panel.scrollTop += top
     else if (top + selected.offsetHeight > panel.clientHeight) panel.scrollTop += top + selected.offsetHeight - panel.clientHeight
-  }, [current, playing, expanded, height, outline])
+  }, [current, expanded, height, outline])
 
   function jump({ heading, index }: Section) {
     const scroll = heading.closest<HTMLElement>('.note-scroll')
@@ -186,13 +159,12 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
     heading.focus({ preventScroll: true })
     scroll.scrollTop += heading.getBoundingClientRect().top - scroll.getBoundingClientRect().top - (compact ? 60 : 20)
     jumpPosition.current = scroll.scrollTop
-    setPlaying(-1)
     setCurrent(index)
   }
 
   function renderItems(items: Section[]) {
     return <ol>{items.map((item) => <li key={item.index}>
-      <button type="button" title={item.label} aria-current={(playing >= 0 ? playing : current) === item.index ? 'location' : undefined}
+      <button type="button" title={item.label} aria-current={current === item.index ? 'location' : undefined}
         onClick={() => jump(item)}>{item.label}</button>
       {!!item.children.length && renderItems(item.children)}
     </li>)}</ol>
@@ -220,15 +192,15 @@ export default function NoteReader({ title, content, noteId, source, time, seek,
         </svg>
       </button>
       <div id={listId} ref={list} className="reader-toc-list" hidden={!expanded}
-        style={{ maxHeight: compact ? height * .55 : Math.max(72, height - (rail ? 48 : 108)) }}>
+        style={{ maxHeight: compact ? height * .55 : Math.max(72, height - 108) }}>
         {renderItems(outline)}
       </div>
     </nav>
   return <div className={compact && outline.length ? 'reader-layout compact' : 'reader-layout'}>
-    {rail ? createPortal(toc, rail) : toc}
+    {toc}
     <article className="note-reader" ref={article}>
-      <h2>{title}</h2>
-      <NoteBody content={content} source={source} seek={seek} />
+      <NoteTitle model={model}>{title}</NoteTitle>
+      <NoteBody content={content} source={source} />
       {!content.trim() && <p className="notes-empty">这篇笔记还没有正文。</p>}
     </article>
   </div>

@@ -1,6 +1,7 @@
 """Exercise private settings with temporary databases and offline providers."""
 
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 from unittest.mock import Mock
@@ -17,12 +18,12 @@ ACCOUNT = {"X-Expected-Account": "alice@example.com"}
 KEY = "test-private-bailian-key"
 PASSWORD = "test-private-smtp-password"
 DEFAULTS = {
-    "version": 0, "registration_enabled": True, "upload_limit_mb": 4, "ai_model": "qwen-plus",
+    "version": 0, "registration_enabled": True, "ai_model": "qwen-plus",
     "mail_backend": "disabled", "smtp_host": "", "smtp_port": 587, "smtp_security": "starttls",
     "smtp_from": "", "smtp_username": "",
 }
 SAVED = {
-    **DEFAULTS, "registration_enabled": False, "upload_limit_mb": 2, "ai_key": KEY,
+    **DEFAULTS, "registration_enabled": False, "ai_key": KEY,
     "ai_model": "qwen-flash", "mail_backend": "smtp", "smtp_host": "mail.example.com",
     "smtp_from": "mail@example.com", "smtp_username": "mail", "smtp_password": PASSWORD,
 }
@@ -65,6 +66,22 @@ def test_only_local_current_admin_can_read_change_or_test(admin, clients):
         assert admin.post(f"{URL}/{test}", headers=ACCOUNT).status_code == 422
 
 
+def test_obsolete_settings_are_removed_without_losing_settings(admin):
+    public = admin.put(URL, headers=ACCOUNT, json=SAVED).json()
+    with closing(connect()) as db, db:
+        cipher = settings.local_cipher(db)
+        legacy = {**SAVED, "version": 1, "upload_limit_mb": 2, "vision_model": "qwen3-vl-plus"}
+        db.execute("UPDATE admin_settings SET ciphertext=?", (cipher.encrypt(json.dumps(legacy).encode()),))
+    assert admin.get(URL, headers=ACCOUNT).json() == public
+    assert "upload_limit_mb" not in public
+    del public["ai_key_set"], public["smtp_password_set"]
+    assert admin.put(URL, headers=ACCOUNT, json=public).status_code == 200
+    with closing(connect()) as db:
+        snapshot = json.loads(cipher.decrypt(db.execute("SELECT ciphertext FROM admin_settings").fetchone()[0]))
+    assert "upload_limit_mb" not in snapshot and "vision_model" not in snapshot
+    assert snapshot["ai_key"] == KEY and snapshot["smtp_password"] == PASSWORD
+
+
 def test_encryption_versioning_audit_and_key_loss(admin):
     db_path = Path(os.environ["INSPIRATION_NOTES_DB_PATH"])
     key_path = Path(str(db_path) + ".settings.key")
@@ -75,10 +92,9 @@ def test_encryption_versioning_audit_and_key_loss(admin):
     assert public["version"] == 1 and public["ai_key_set"] and public["smtp_password_set"]
     assert "ai_key" not in public and "smtp_password" not in public
     assert admin.get(URL, headers=ACCOUNT).json() == public
-    assert not settings.registration_enabled() and settings.upload_limit_mb() == 2
+    assert not settings.registration_enabled()
     assert settings.ai_configuration() == (KEY, "qwen-flash")
     assert admin.post("/api/auth/request-code", json={"email": "new@example.com"}).status_code == 403
-    assert admin.get("/api/files").headers["X-Upload-Limit-MB"] == "2"
     assert admin.put(URL, headers=ACCOUNT, json=DEFAULTS).status_code == 409
     key = key_path.read_bytes()
     with pytest.raises(FileExistsError):
@@ -126,9 +142,9 @@ def test_environment_fallback_retention_target_binding_and_explicit_clear(admin,
 
 def test_invalid_payloads_never_echo_credentials(admin):
     for change in (
-        {"upload_limit_mb": 5}, {"upload_limit_mb": True}, {"smtp_port": 0}, {"smtp_security": "plain"},
+        {"upload_limit_mb": 2}, {"smtp_port": 0}, {"smtp_security": "plain"},
         {"smtp_username": ""}, {"smtp_from": "invalid"}, {"smtp_host": "smtp://server"},
-        {"ai_key": None}, {"ai_model": "https://example.com/"}, {"endpoint": "https://example.com"},
+        {"ai_key": None}, {"ai_model": "https://example.com/"}, {"vision_model": "bad/id"}, {"endpoint": "https://example.com"},
         {"smtp_password": PASSWORD + "\n"}, {"ai_key": KEY + "\r\n"},
     ):
         response = admin.put(URL, headers=ACCOUNT, json={**SAVED, **change})

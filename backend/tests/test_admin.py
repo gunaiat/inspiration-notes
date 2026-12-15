@@ -29,7 +29,8 @@ def test_admin_visibility_and_identity(accounts):
     response = admin.get(OVERVIEW, headers=ADMIN)
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json()["events"] == []
-    assert response.json()["note_count"] == response.json()["file_count"] == 0
+    assert response.json()["note_count"] == 0
+    assert "file_count" not in response.json()
     assert [user["is_admin"] for user in response.json()["users"]] == [True, False]
     assert "password" not in response.text and "scrypt" not in response.text
 
@@ -63,24 +64,31 @@ def test_disable_reenable_and_revoke_old_sessions(accounts):
     assert admin.get(OVERVIEW, headers=ADMIN).json()["users"][1] == second
 
 
-def test_dynamic_upload_limit_registration_and_private_content(accounts, monkeypatch):
+def test_registration_and_private_content(accounts, monkeypatch):
     admin, member, guest = accounts
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     payload = admin.get(SETTINGS, headers=ADMIN).json()
     del payload["ai_key_set"], payload["smtp_password_set"]
-    payload.update(upload_limit_mb=1, registration_enabled=False, mail_backend="console")
+    payload.update(registration_enabled=False, mail_backend="console")
     assert admin.put(SETTINGS, headers=ADMIN, json=payload).status_code == 200
     assert guest.post("/api/auth/request-code", json={"email": "new@example.com"}).status_code == 403
-    assert member.get("/api/files").headers["X-Upload-Limit-MB"] == "1"
-    headers = {**MEMBER, "Content-Type": "application/octet-stream", "X-File-Name": "private.txt"}
-    body = b"x" * (1024 * 1024)
-    too_large = member.post("/api/files", content=body + b"x", headers=headers)
-    assert too_large.status_code == 413 and too_large.headers["X-Upload-Limit-MB"] == "1"
-    assert member.post("/api/files", content=body, headers=headers).status_code == 201
     note = {"title": "personal", "content": "secret memo"}
     assert member.post("/api/notes", json=note, headers=MEMBER).status_code == 201
     view = admin.get(OVERVIEW, headers=ADMIN)
-    assert view.json()["file_count"] == view.json()["note_count"] == 1
+    assert view.json()["note_count"] == 1
     assert view.json()["events"][0]["action"] == "settings_saved"
-    for private in ("private.txt", "personal", "secret memo"):
+    for private in ("personal", "secret memo"):
         assert private not in view.text
+
+
+def test_legacy_files_are_untouched_and_no_longer_exposed(accounts):
+    admin, member, _ = accounts
+    with closing(connect()) as db, db:
+        db.execute("CREATE TABLE files (id TEXT PRIMARY KEY, content BLOB)")
+        db.execute("INSERT INTO files VALUES ('old', ?)", (b"private",))
+    assert member.get("/api/files", headers=MEMBER).status_code == 404
+    assert member.post("/api/files", headers=MEMBER, content=b"new").status_code == 404
+    assert member.get("/api/files/old", headers=MEMBER).status_code == 404
+    assert "file_count" not in admin.get(OVERVIEW, headers=ADMIN).json()
+    with closing(connect()) as db:
+        assert db.execute("SELECT content FROM files WHERE id='old'").fetchone()[0] == b"private"

@@ -44,7 +44,7 @@ def _public(ip: IPv4Address | IPv6Address) -> bool:
 
 
 def normalize_base(value: str) -> str:
-    """Validate without DNS, and accept a pasted models or chat endpoint as a base."""
+    """Validate without DNS, and accept a pasted endpoint as a base."""
     if not isinstance(value, str) or len(value) > 2048:
         raise ValueError(_BAD_URL)
     value = value.strip()
@@ -74,7 +74,7 @@ def normalize_base(value: str) -> str:
     path = parts.path.rstrip("/")
     if not re.fullmatch(r"(?:/[A-Za-z0-9_.~+-]+)*", path) or any(p in (".", "..") for p in path.split("/")):
         raise ValueError(_BAD_URL)
-    endpoints = ("/chat/completions", "/models")
+    endpoints = ("/chat/completions", "/audio/transcriptions", "/models")
     for endpoint in endpoints:
         if path.endswith(endpoint):
             path = path.removesuffix(endpoint)
@@ -123,7 +123,9 @@ def _service_error(status: int) -> ProviderError:
 
 
 @asynccontextmanager
-async def request(base_url: str, api_key: str, payload: dict | None = None) -> AsyncIterator[httpx.Response]:
+async def request(
+    base_url: str, api_key: str, payload: dict | None = None, *, audio: tuple[str, bytes] | None = None,
+) -> AsyncIterator[httpx.Response]:
     """Use one direct transport, without redirects, proxies, cookies or client URL logging."""
     try:
         base = normalize_base(base_url)
@@ -132,14 +134,25 @@ async def request(base_url: str, api_key: str, payload: dict | None = None) -> A
     if not isinstance(api_key, str) or not re.fullmatch(r"[!-~]+", api_key) or api_key in base:
         raise ProviderError("请检查 API Key 和接口地址。")
     chat = payload is not None
+    if audio is not None and chat:
+        raise ValueError("Choose one request type")
     if chat and base in _DEEPSEEK_BASES:
         # DeepSeek enables reasoning by default. Reserve the output budget for the notes.
         payload = {**payload, "thinking": {"type": "disabled"}}
-    url = httpx.URL(base + ("/chat/completions" if chat else "/models"))
+    endpoint = "/audio/transcriptions" if audio is not None else "/chat/completions" if chat else "/models"
+    url = httpx.URL(base + endpoint)
+    timeout = 120 if audio is not None else 60 if chat else 12
     try:
         target = await _pinned_url(url)
+        options = {"json": payload}
+        if audio is not None:
+            model, data = audio
+            options = {
+                "data": {"model": model, "response_format": "verbose_json", "timestamp_granularities[]": "segment"},
+                "files": {"file": ("audio.mp3", data, "audio/mpeg")},
+            }
         req = httpx.Request(
-            "POST" if chat else "GET", target, json=payload,
+            "POST" if chat or audio is not None else "GET", target, **options,
             headers={
                 "Host": url.netloc.decode("ascii"),
                 "Authorization": f"Bearer {api_key}",
@@ -148,11 +161,11 @@ async def request(base_url: str, api_key: str, payload: dict | None = None) -> A
             },
             extensions={
                 "sni_hostname": url.raw_host.decode("ascii"),
-                "timeout": httpx.Timeout(60 if chat else 12, connect=8).as_dict(),
+                "timeout": httpx.Timeout(timeout, connect=8).as_dict(),
             },
         )
         async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
-            response = await asyncio.wait_for(transport.handle_async_request(req), timeout=60 if chat else 12)
+            response = await asyncio.wait_for(transport.handle_async_request(req), timeout=timeout)
             async with aclosing(response):
                 if response.status_code != 200:
                     raise _service_error(response.status_code)

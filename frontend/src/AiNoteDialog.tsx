@@ -184,7 +184,7 @@ export default function AiNoteDialog({
       {busy ? <button type="button" className="note-delete" onClick={() => active.current?.abort()}>停止生成</button> : <>
         {status?.configured && remaining !== 0 && !tooLong && <button type="button" className={result ? 'note-secondary' : 'note-primary'}
           disabled={!canGenerate} onClick={generate}>{error ? '重试生成' : result ? '重新生成' : '发送并生成'}</button>}
-        {draft && <button type="button" className="note-primary" onClick={() => onImport(draft)}>使用结果创建草稿</button>}
+        {draft && <button type="button" className="note-primary" onClick={() => onImport({ ...draft, model: result?.model })}>使用结果创建草稿</button>}
       </>}
     </div>
   </dialog>

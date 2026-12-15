@@ -33,6 +33,7 @@ function mockFetch(t, ...responses) {
 
 test('status returns account usage and rejects malformed counters', async (t) => {
   const status = { configured: true, personal: true, provider_host: 'example.com', asr_configured: false,
+    asr_model: 'transcribe-model', asr_host: 'example.com',
     model_version: 7, model, call_limit: null, calls: 2, metered_calls: 1, ...usage }
   const requests = mockFetch(t, Response.json(status), Response.json({ ...status, calls: -1 }),
     Response.json({ ...status, call_limit: 0 }), Response.json({ ...status, call_limit: -1 }))
@@ -44,6 +45,20 @@ test('status returns account usage and rejects malformed counters', async (t) =>
   await assert.rejects(aiApi.status(account), /状态/)
   assert.equal((await aiApi.status(account)).call_limit, 0)
   await assert.rejects(aiApi.status(account), /状态/)
+})
+
+test('an outdated backend needs a restart, not a new key or an automatic generation request', async (t) => {
+  const old = { configured: true, personal: false, provider_host: '', asr_configured: true,
+    model_version: 0, model, call_limit: null, calls: 1, metered_calls: 1, ...usage }
+  const current = { ...old, asr_host: '系统百炼', asr_model: 'test-asr' }
+  const requests = mockFetch(t, Response.json(old), Response.json(current),
+    Response.json({ ...old, asr_host: '系统百炼' }), Response.json({ ...old, calls: -1 }))
+  await assert.rejects(aiApi.status(account), /后端版本较旧.*重启后端/)
+  assert.deepEqual(await aiApi.status(account), current)
+  await assert.rejects(aiApi.status(account), /无法读取 AI 服务状态/)
+  await assert.rejects(aiApi.status(account), /无法读取 AI 服务状态/)
+  assert.equal(requests.length, 4)
+  assert.ok(requests.every(({ url, method }) => url === '/api/ai/status' && method === 'GET'))
 })
 
 test('generation decodes split UTF-8 and an unterminated final line without losing whitespace', async (t) => {

@@ -1,16 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
-import { isRunning, tasksApi, taskStatusNames, type Task } from './tasksApi'
-import { buildLibrary, filterLibrary, noteExcerpt, type LibraryFilter } from './library'
+import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, noteExcerpt, type LibraryFilter } from './library'
 import NoteWorkspace from './NoteWorkspace'
+import NoteTitle from './NoteTitle'
 import './library.css'
 
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
-
-function formatDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-}
 
 interface NotesPageProps {
   onBlockChange: (dirty: boolean, busy: boolean) => void
@@ -73,13 +69,20 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
         } catch (err) { failures.push(message(err)) }
       }
       if (signal.aborted) return
-      if (jobs) setTasks(jobs)
+      // A note may be deleted in another tab between the two requests.
+      if (jobs) setTasks(jobs.filter((task) => !linked || !task.note_id || linked.has(task.note_id)))
       setLoadError(failures.join(' '))
       setLoading(false)
       if (jobs?.some(isRunning)) timer = window.setTimeout(load, 2500)
     }
+    const recheck = () => setLoadVersion((version) => version + 1)
+    window.addEventListener('focus', recheck)
     void load()
-    return () => { controller.abort(); window.clearTimeout(timer) }
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', recheck)
+    }
   }, [accountEmail, busy, opened, loadVersion, setOpened])
 
   useEffect(() => {
@@ -103,17 +106,39 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     setLoadVersion((n) => n + 1)
   }
 
-  async function changeTask(task: Task) {
-    const cancel = isRunning(task)
-    if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。' : '确定删除这条任务记录吗？已生成的笔记会保留。')) return
+  function onDeleted(id: string) {
+    setNotes((items) => items.filter((item) => item.id !== id))
+    setTasks((items) => items.filter((item) => item.note_id !== id))
+    if (opened) setOpened()
+    setNotice('笔记已永久删除。')
+  }
+
+  async function removeNote(note: Note) {
+    if (busy || !confirmNoteDeletion(note)) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      if (cancel) {
-        const updated = await tasksApi.cancel(accountEmail, task.id)
+      await deleteSavedNote(accountEmail, note)
+      onDeleted(note.id)
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
+
+  async function changeTask(task: Task, resume = false) {
+    const cancel = isRunning(task)
+    if (resume) {
+      if (!confirmResume()) return
+    } else if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。'
+      : task.resumable ? '删除这条任务记录后，已保存的进度也会删除，无法继续。确定删除吗？' : '确定删除这条任务记录吗？')) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      if (cancel || resume) {
+        const updated = await (resume ? tasksApi.resume : tasksApi.cancel)(accountEmail, task.id)
         setTasks((items) => items.map((item) => item.id === updated.id ? updated : item))
-        setNotice('任务' + taskStatusNames[updated.status] + '。')
+        setNotice(resume ? '正在从上次保存的进度继续。' : '任务' + taskStatusNames[updated.status] + '。')
       } else {
         await tasksApi.remove(accountEmail, task.id)
         setTasks((items) => items.filter((item) => item.id !== task.id))
@@ -167,11 +192,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
       setNotes((items) => [note, ...items.filter((item) => item.id !== note.id)])
       if (!('id' in opened)) { setFilter('all'); setQuery('') }
     }}
-    onDeleted={(id) => {
-      setNotes((items) => items.filter((item) => item.id !== id))
-      setOpened()
-      setNotice('笔记已删除。')
-    }} />
+    onDeleted={onDeleted} />
 
   const disabled = busy || loading
   return <>
@@ -199,7 +220,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
             {filters[key]} <span>{counts[key]}</span>
           </button>)}
         </div>
-        <input type="search" aria-label="搜索笔记与任务" placeholder="搜索标题、正文或视频链接"
+        <input type="search" aria-label="搜索笔记与任务" placeholder="搜索标题、正文、模型或链接"
           value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="text-button" disabled={disabled} onClick={refresh}>刷新列表</button>
       </div>
@@ -219,19 +240,28 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 {task?.note_type && <strong>{task.note_type}</strong>}
                 <time dateTime={time}>{formatDate(time)}</time>
               </div>
-              <h2>{note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}</h2>
+              <NoteTitle model={note?.model ?? task?.model}>
+                {note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}
+              </NoteTitle>
               {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}
               {task?.title && <p title={task.url}>{task.url}</p>}
+              {note && task?.message === '已复用系统缓存，笔记已保存' && <p className="library-message">{task.message}</p>}
+              {task && taskMetrics(task) && <p className="library-message">{taskMetrics(task)}</p>}
             </div>
             <div className="library-actions">
               {note && <button className="note-primary" disabled={disabled} onClick={() => open(note)}>打开笔记</button>}
               {task && <>
-                {!running && <button className={note ? 'note-secondary' : 'note-primary'} disabled={disabled}
+                {task.resumable && !running && <button className="note-primary" disabled={disabled || counts.active > 0}
+                  onClick={() => changeTask(task, true)}>继续生成</button>}
+                {!running && <button className={note || task.resumable ? 'note-secondary' : 'note-primary'} disabled={disabled}
                   onClick={() => regenerate(task)}>
                   {task.status === 'awaiting_integration' ? '选择笔记类型' : '重新生成'}
                 </button>}
-                <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>{running ? '取消任务' : '删除记录'}</button>
               </>}
+              {note ? <button className="note-delete" disabled={disabled} onClick={() => removeNote(note)}>删除笔记</button>
+                : task && !task.note_id && <button className="note-delete" disabled={disabled} onClick={() => changeTask(task)}>
+                  {running ? '取消任务' : '删除记录'}
+                </button>}
             </div>
           </li>
         })}

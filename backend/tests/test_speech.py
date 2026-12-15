@@ -6,7 +6,7 @@ from functools import partial
 import json
 import subprocess
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import imageio_ffmpeg
@@ -58,12 +58,134 @@ def mock_service(monkeypatch, *responses):
     return calls
 
 
-async def transcribe(url=URL, progress=None):
+async def transcribe(url=URL, progress=None, **options):
     async def report(current, total):
         if progress is not None:
             progress.append((current, total))
 
-    return await speech.transcribe(url, api_key=KEY, on_progress=report)
+    return await speech.transcribe(url, api_key=KEY, on_progress=report, **options)
+
+
+def sentence(start_ms, text):
+    return {"begin_time": start_ms, "end_time": start_ms + 250, "text": text, "sentence_end": True,
+            "speaker_id": 1, "words": [{"text": "未保留的词级数据"}]}
+
+
+def timed(*sentences):
+    return httpx.Response(200, json={"output": {"sentences": list(sentences)}})
+
+
+def test_personal_compatible_transcription_posts_only_mp3_and_uses_actual_offsets(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    resolve = AsyncMock(side_effect=lambda url: url.copy_with(host="8.8.8.8"))
+    monkeypatch.setattr(speech.model_http, "_pinned_url", resolve)
+    response = {"segments": [{"start": 0.3, "end": 0.8, "text": " 起点 "}]}
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio),
+                         *(httpx.Response(200, json=response) for _ in range(3)))
+    base = "https://voice.example.org/v1/audio/transcriptions"
+    text = asyncio.run(transcribe(precise=True, base_url=base, model="test-speech"))
+    assert text == "[00:00:00] 起点\n[00:00:02] 起点\n[00:00:04] 起点"
+    assert len(calls) == 4 and "authorization" not in calls[0].headers
+    for request in calls[1:]:
+        assert request.headers["Host"] == request.extensions["sni_hostname"] == "voice.example.org"
+        assert str(request.url) == "https://8.8.8.8/v1/audio/transcriptions"
+        assert request.headers["authorization"] == "Bearer " + KEY
+        assert request.headers["content-type"].startswith("multipart/form-data")
+        assert all(value in request.content for value in (b"test-speech", b"audio.mp3", b"verbose_json", b"segment"))
+        assert b"private-signature" not in request.content and KEY.encode() not in request.content
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(401, text=KEY), httpx.Response(200, json={"text": "无时间戳"}),
+    httpx.Response(200, json={"segments": [{"start": 0, "end": 1, "text": KEY}]}),
+    httpx.Response(200, json={"segments": [{"start": -1, "end": 1, "text": "错误"}]}),
+    httpx.Response(200, json={"segments": [{"start": 0, "end": 99, "text": "错误"}]}),
+])
+def test_personal_asr_errors_are_private_without_provider_fallback(monkeypatch, audio, response):
+    monkeypatch.setattr(speech.model_http, "_pinned_url", AsyncMock(side_effect=lambda url: url))
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
+    with pytest.raises(speech.SpeechError) as exc:
+        asyncio.run(transcribe(precise=True, base_url="https://voice.example.org/v1", model="test-speech"))
+    assert len(calls) == 2 and KEY not in str(exc.value) and "个人语音" in str(exc.value)
+
+
+def test_precise_asr_uses_real_sentence_offsets_and_does_not_send_urls(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    last = {"text": "尾句", "sentence": sentence(550, "尾句")}
+    calls = mock_service(
+        monkeypatch, httpx.Response(200, content=audio),
+        timed(sentence(1320, "第二句"), sentence(430, "第一句")),
+        timed(sentence(1290, "第三句\n[00:01:24] 文本")),
+        httpx.Response(200, json={"output": last}),
+    )
+    checkpoints = AsyncMock()
+    text = asyncio.run(transcribe(precise=True, on_checkpoint=checkpoints))
+    assert text == "[00:00:00] 第一句\n[00:00:01] 第二句\n[00:00:03] 第三句 [00:01:24] 文本\n[00:00:04] 尾句"
+    assert len(calls) == 4 and checkpoints.await_count == 3
+    for request in calls[1:]:
+        assert str(request.url) == "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+        assert request.headers["authorization"] == "Bearer " + KEY
+        assert b"private-signature" not in request.content and "referer" not in request.headers
+        body = json.loads(request.content)
+        assert body["model"] == "qwen-audio-3.1-asr-flash"
+        assert body["parameters"] == {"format": "mp3", "sample_rate": "16000", "speaker_diarization_enabled": True}
+        [message] = body["input"]["messages"]
+        [item] = message["content"]
+        assert message["role"] == "user" and item["type"] == "input_audio"
+        assert item["input_audio"]["data"].startswith("data:audio/mpeg;base64,")
+    for event in checkpoints.await_args_list:
+        for secret in (KEY, "private-signature", "未保留的词级数据", "speaker_id"):
+            assert secret not in event.args[1]
+
+
+@pytest.mark.parametrize("response", [
+    timed(sentence(-1, "非法起点")), timed(sentence(6500, "超过音频")), timed(sentence(True, "类型错误")),
+    timed({**sentence(200, "尚未完成"), "sentence_end": False}), timed({**sentence(200, "无终点"), "end_time": None}),
+    timed({**sentence(100, "负时长"), "end_time": 50}), timed(sentence(400, KEY)),
+    httpx.Response(200, json={"output": {"text": "首句。末句。", "sentence": sentence(3400, "末句。")}}),
+    httpx.Response(200, json={"output": {"text": "缺失时间", "sentences": []}}),
+    httpx.Response(200, json={"output": {"sentences": {}}}),
+    httpx.Response(200, json={"output": {"text": ""}, "code": "AudioError"}),
+    httpx.Response(400, json={"detail": KEY}), result("没有时间戳"),
+])
+def test_missing_precise_times_fail_without_a_billable_fallback(monkeypatch, audio, response):
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), response)
+    checkpoint = AsyncMock()
+    with pytest.raises(speech.SpeechError) as exc:
+        asyncio.run(transcribe(precise=True, on_checkpoint=checkpoint))
+    assert KEY not in str(exc.value) and len(calls) == 2
+    checkpoint.assert_not_awaited()
+
+
+def test_resume_reuses_verified_segments_including_silence_and_rejects_changed_audio(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
+    saved = {}
+
+    async def remember(index, value):
+        saved[index] = value
+
+    mock_service(monkeypatch, httpx.Response(200, content=audio), timed(sentence(1100, "开场")),
+                 httpx.Response(200, json={"output": {"text": ""}}),
+                 httpx.ReadTimeout("private-signature"))
+    with pytest.raises(speech.SpeechError, match="超时"):
+        asyncio.run(transcribe(precise=True, on_checkpoint=remember))
+    assert list(saved) == [1, 2] and saved[2].endswith("\n")
+    prompt = AsyncMock()
+    checkpoint = AsyncMock()
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), timed(sentence(300, "结尾")))
+    result_text = asyncio.run(speech.transcribe(
+        URL, api_key=KEY, precise=True, completed=saved, on_progress=prompt, on_checkpoint=checkpoint,
+    ))
+    assert result_text == "[00:00:01] 开场\n[00:00:04] 结尾"
+    assert prompt.await_args_list == [call(3, 3)] and len(calls) == 2
+    assert checkpoint.await_count == 1 and checkpoint.await_args.args[0] == 3
+    for precise, completed in (
+        (False, saved), (True, {2: saved[1]}), (True, {1: "bad data"}), (True, {4: saved[1]}),
+    ):
+        calls = mock_service(monkeypatch, httpx.Response(200, content=audio))
+        with pytest.raises(speech.SpeechError, match="断点"):
+            asyncio.run(transcribe(precise=precise, completed=completed))
+        assert len(calls) == 1
 
 
 def test_transcode_and_submit_segments(monkeypatch, audio, caplog):

@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import AiNoteDialog from './AiNoteDialog'
 import { fileTitle, withSource } from './aiDraft'
-import { formatFileSize } from './fileLibrary'
-import { filesApi, type LibraryFile } from './filesApi'
 import type { NoteInput } from './notesApi'
 import { applyTemplate, builtInTemplates, templateOptions, type NoteTemplate } from './noteTemplates'
 import { templatesApi } from './templatesApi'
 import { formatTranscript, readTranscriptFile, videoSource } from './transcript'
 import type { Transcript } from './transcript'
-import './importLibrary.css'
 import './transcriptTemplates.css'
 
 interface ImportProps {
   accountEmail: string
   isAdmin: boolean
   sourceUrl?: string
-  initialFile?: File
   onCancel: () => void
   onImport: (draft: NoteInput) => void
 }
@@ -23,7 +19,7 @@ interface ImportProps {
 const previewLimit = 3000
 const contentLimit = 1_000_000
 
-export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, initialFile, onCancel, onImport }: ImportProps) {
+export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, onCancel, onImport }: ImportProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState<{ name: string; transcript: Transcript } | null>(null)
@@ -32,11 +28,9 @@ export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, ini
   const [catalog, setCatalog] = useState<{ templates: NoteTemplate[]; message?: string }>({
     templates: [], message: '正在加载我的模板…',
   })
-  const [pendingFile, setPendingFile] = useState<File | LibraryFile | undefined>(initialFile)
-  const [showLibrary, setShowLibrary] = useState(false)
+  const [pendingFile, setPendingFile] = useState<File>()
   const [showAi, setShowAi] = useState(false)
   const [instructions, setInstructions] = useState('')
-  const [files, setFiles] = useState<LibraryFile[] | null>(null)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
 
@@ -61,55 +55,27 @@ export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, ini
   }, [accountEmail])
 
   useEffect(() => {
-    if (!showLibrary) return
-    const controller = new AbortController()
-    filesApi.list(accountEmail, controller.signal).then(({ items }) => {
-      if (!controller.signal.aborted) setFiles(items)
-    }).catch((err: unknown) => {
-      if (controller.signal.aborted) return
-      setShowLibrary(false)
-      setError(err instanceof Error ? err.message : '无法加载文件库，请重试。')
-    })
-    return () => controller.abort()
-  }, [accountEmail, showLibrary])
-
-  useEffect(() => {
     if (!pendingFile) return
-    const controller = new AbortController()
-    const { signal } = controller
-    const read = async () => {
-      const file = 'id' in pendingFile ? await filesApi.read(accountEmail, pendingFile, signal) : pendingFile
-      if (signal.aborted) return
-      const transcript = await readTranscriptFile(file)
-      if (signal.aborted) return
-      setSelected({ name: file.name, transcript })
+    let active = true
+    readTranscriptFile(pendingFile).then((transcript) => {
+      if (!active) return
+      setSelected({ name: pendingFile.name, transcript })
       setTimestamps(true)
-    }
-    read().catch((err: unknown) => {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : '无法读取文件，请重新选择。')
+    }).catch((err: unknown) => {
+      if (active) setError(err instanceof Error ? err.message : '无法读取文件，请重新选择。')
     }).finally(() => {
-      if (!signal.aborted) setPendingFile(undefined)
+      if (active) setPendingFile(undefined)
     })
-    return () => controller.abort()
-  }, [accountEmail, pendingFile])
+    return () => { active = false }
+  }, [pendingFile])
 
-  const chooseFile = (file: File | LibraryFile | undefined) => {
-    setShowLibrary(false)
+  const chooseLocal = (items: FileList | null) => {
+    if (!items?.length) return
+    const file = items.length === 1 ? items[0] : undefined
     setInstructions('')
     setSelected(null)
     setError(file ? '' : '每次只能导入一个文件，请重新选择。')
     setPendingFile(file)
-  }
-
-  const chooseLocal = (items: FileList | null) => {
-    if (items?.length) chooseFile(items.length === 1 ? items[0] : undefined)
-  }
-
-  const toggleLibrary = () => {
-    setPendingFile(undefined)
-    setError('')
-    setFiles(null)
-    setShowLibrary(!showLibrary)
   }
 
   const source = sourceUrl && videoSource(sourceUrl)
@@ -120,7 +86,7 @@ export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, ini
   const tooLong = content.length > contentLimit
 
   const openDraft = () => {
-    if (showLibrary || !selected || tooLong) return
+    if (!selected || tooLong) return
     onImport({ title: fileTitle(selected.name), content })
   }
 
@@ -170,27 +136,9 @@ export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, ini
         <strong>{pendingFile ? '正在读取文件…' : selected ? selected.name : '选择文件或拖放到这里'}</strong>
         <span>{selected || pendingFile ? '更换本地文件' : 'SRT、VTT、TXT · UTF-8 编码 · 最大 4 MB'}</span>
       </button>
-      <button type="button" className="note-secondary import-library-toggle" aria-expanded={showLibrary} onClick={toggleLibrary}>
-        <svg width="17" height="17" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18" />
-        </svg>
-        {showLibrary ? '收起文件库' : '从文件库选择'}
-      </button>
-      {showLibrary && (files === null
-        ? <p className="import-help" role="status">正在加载文件库…</p>
-        : files.length === 0
-          ? <p className="import-help" role="status">文件库还没有文件。可在此选择本地文件，或前往文件库上传。</p>
-          : <ul className="import-library-list" aria-label="文件库">
-              {files.map((file) => <li key={file.id}>
-                <button type="button" onClick={() => chooseFile(file)}>
-                  <strong>{file.name}</strong>
-                  <span>{formatFileSize(file.size)} · {new Date(file.created_at).toLocaleString('zh-CN')}</span>
-                </button>
-              </li>)}
-            </ul>)}
       {error && <p className="note-message note-error" role="alert">{error}</p>}
       {catalog.message && <p className="import-help" role="status">{catalog.message}</p>}
-      {!showLibrary && selected && <>
+      {selected && <>
         <label className="import-template">
           笔记模板
           <select value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
@@ -216,10 +164,10 @@ export default function TranscriptImport({ accountEmail, isAdmin, sourceUrl, ini
       </>}
       <div className="import-actions">
         <button type="button" className="note-secondary" onClick={onCancel}>取消</button>
-        {!showLibrary && selected && <button type="button" disabled={tooLong} className="note-secondary ai-entry" onClick={() => setShowAi(true)}>
+        {selected && <button type="button" disabled={tooLong} className="note-secondary ai-entry" onClick={() => setShowAi(true)}>
           <span aria-hidden="true">✳</span> AI 整理
         </button>}
-        <button type="button" className="note-primary" onClick={openDraft} disabled={showLibrary || !selected || tooLong}>打开笔记草稿</button>
+        <button type="button" className="note-primary" onClick={openDraft} disabled={!selected || tooLong}>打开笔记草稿</button>
       </div>
     </dialog>
   )

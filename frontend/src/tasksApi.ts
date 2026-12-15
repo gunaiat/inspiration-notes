@@ -14,10 +14,17 @@ export interface Task {
   status: keyof typeof taskStatusNames
   created_at: string
   title?: string
+  model?: string
   note_type?: string
   template_id?: string
   note_id?: string
   message?: string
+  resumable?: boolean
+  elapsed_seconds?: number
+  total_tokens?: number
+  usage_incomplete?: boolean
+  completed_asr?: number
+  completed_chapters?: number
 }
 
 export interface GenerateTaskInput {
@@ -26,12 +33,28 @@ export interface GenerateTaskInput {
   template_id: string
   template: string
   instructions: string
-  allow_asr: boolean
   source_note_id?: string
 }
 
 export function isRunning(task: Task) {
   return task.status === 'resolving' || task.status === 'transcribing' || task.status === 'generating'
+}
+
+export function taskMetrics(task: Task) {
+  const metrics: string[] = []
+  if (task.elapsed_seconds != null) {
+    const minutes = Math.floor(task.elapsed_seconds / 60)
+    metrics.push('用时 ' + (minutes ? minutes + ' 分 ' : '') + Math.floor(task.elapsed_seconds % 60) + ' 秒')
+  }
+  if (task.completed_asr) metrics.push('已转写 ' + task.completed_asr + ' 段')
+  if (task.completed_chapters) metrics.push('已整理 ' + task.completed_chapters + ' 段')
+  if (task.total_tokens) metrics.push(task.total_tokens.toLocaleString('zh-CN') + ' Token')
+  if (task.usage_incomplete) metrics.push('用量不完整')
+  return metrics.join(' · ')
+}
+
+export function confirmResume() {
+  return window.confirm('沿用上次的模板和模型，从已保存的进度继续？已扣的应用额度不会重复扣除。未完成的请求可能由服务商再次计费。')
 }
 
 const httpErrors: Record<number, string> = {
@@ -49,7 +72,10 @@ function isTask(value: unknown): value is Task {
   const item = value as Record<string, unknown>
   return typeof item.id === 'string' && typeof item.url === 'string' && typeof item.created_at === 'string'
     && typeof item.status === 'string' && Object.hasOwn(taskStatusNames, item.status)
-    && ['title', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
+    && ['resumable', 'usage_incomplete'].every((key) => item[key] == null || typeof item[key] === 'boolean')
+    && ['elapsed_seconds', 'total_tokens', 'completed_asr', 'completed_chapters']
+      .every((key) => item[key] == null || typeof item[key] === 'number' && item[key] >= 0)
+    && ['title', 'model', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
 }
 
 async function request<T>(account: string, path: string, options: RequestInit, valid: (value: unknown) => value is T): Promise<T> {
@@ -81,16 +107,21 @@ async function request<T>(account: string, path: string, options: RequestInit, v
 }
 
 export const tasksApi = {
-  list: (account: string, signal?: AbortSignal) =>
-    request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask)),
+  async list(account: string, signal?: AbortSignal) {
+    const items = await request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask))
+    // Older servers kept placeholder tasks after deleting a note.
+    return items.filter((task) => !(task.status === 'completed' && !task.note_id && task.message === '笔记已删除'))
+  },
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  generate: (account: string, { url, note_type, template_id, template, instructions, allow_asr, source_note_id }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, allow_asr, source_note_id }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id }),
     }, isTask),
+  resume: (account: string, id: string) =>
+    request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),
   cancel: (account: string, id: string) =>
     request(account, `/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, isTask),
   remove: (account: string, id: string) =>

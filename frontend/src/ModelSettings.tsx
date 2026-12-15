@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
 import {
-  canUseSavedKey, deepseekBase, deepseekModels, modelApi, ModelError,
-  type ModelConfig, type ModelDraft,
+  bailianAsrModel, canUseSavedAsrKey, canUseSavedKey, deepseekBase, deepseekModels, modelApi, ModelError,
+  type AsrChoice, type ModelConfig, type ModelDraft,
 } from './modelApi'
 import './modelSettings.css'
 
@@ -30,24 +30,35 @@ interface EditorProps extends ModelSettingsProps {
   reload: () => void
 }
 
+function asrService(asr?: AsrChoice) {
+  return !asr ? 'system' : asr.base_url === undefined ? 'bailian' : 'custom'
+}
+
 function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: EditorProps) {
   const [saved, setSaved] = useState(initial)
   const [draft, setDraft] = useState<ModelDraft>(saved)
   const [advanced, setAdvanced] = useState(!saved.api_key_set || saved.provider === 'custom')
   const [hasKeyInput, setHasKeyInput] = useState(false)
+  const [hasAsrInput, setHasAsrInput] = useState(false)
   const [clear, setClear] = useState(false)
   const [manual, setManual] = useState(false)
   const [models, setModels] = useState<string[]>([])
-  const [pending, setPending] = useState<'save' | 'models' | null>(null)
+  const [asrModels, setAsrModels] = useState<string[]>([])
+  const [manualAsr, setManualAsr] = useState(false)
+  const [pending, setPending] = useState<'save' | 'models' | 'asr' | null>(null)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState<ModelError | null>(null)
   const keyInput = useRef<HTMLInputElement>(null)
+  const asrKeyInput = useRef<HTMLInputElement>(null)
   const request = useRef<AbortController | null>(null)
   const busy = !!pending
   const deepseek = draft.provider === 'deepseek'
   const keepKey = canUseSavedKey(saved, draft)
+  const { asr } = draft
+  const keepAsrKey = asr && canUseSavedAsrKey(saved, asr)
   const changed = draft.enabled !== saved.enabled || clear || (draft.enabled && (
     draft.provider !== saved.provider || draft.base_url !== saved.base_url || draft.model !== saved.model || hasKeyInput
+    || asr?.model !== saved.asr?.model || asr?.base_url !== saved.asr?.base_url || hasAsrInput
   ))
   const dirty = changed && error?.kind !== 'session'
   const locked = busy || error?.kind === 'conflict'
@@ -80,8 +91,24 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
     setClear(false)
   }
 
+  function resetAsrKey() {
+    if (asrKeyInput.current) asrKeyInput.current.value = ''
+    setHasAsrInput(false)
+    setAsrModels([])
+  }
+
+  function checkPaste(event: ClipboardEvent<HTMLInputElement>) {
+    // Password inputs silently join lines before the API can validate the pasted key.
+    if (/[\r\n]/.test(event.clipboardData.getData('text').trim())) {
+      event.preventDefault()
+      setNotice('')
+      setError(new ModelError('API Key 中不能有换行，请只粘贴一行密钥。'))
+    }
+  }
+
   function switchSource(enabled: boolean) {
     resetKey()
+    resetAsrKey()
     setDraft({ ...saved, enabled })
     setManual(false)
     setAdvanced(!saved.api_key_set || saved.provider === 'custom')
@@ -91,29 +118,46 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
     resetKey()
     const { base_url, model } = provider === saved.provider ? saved
       : provider === 'deepseek' ? { base_url: deepseekBase, model: deepseekModels[0] } : { base_url: '', model: '' }
-    setDraft({ enabled: true, provider, base_url, model })
+    setDraft({ ...draft, provider, base_url, model })
     setManual(!model)
     setAdvanced(true)
   }
 
-  async function run(action: 'save' | 'models') {
+  function switchAsr(service: string) {
+    resetAsrKey()
+    const next = service === asrService(saved.asr) ? saved.asr
+      : service === 'bailian' ? { model: bailianAsrModel }
+      : service === 'custom' ? { base_url: '', model: '' } : undefined
+    setDraft({ ...draft, asr: next })
+  }
+
+  async function run(action: 'save' | 'models' | 'asr') {
     if (locked || (action === 'save' && !dirty)) return
-    if (action === 'save' && clear && !window.confirm('确定清除已保存的个人密钥吗？下次使用个人模型时需要重新输入。')) return
+    if (action === 'save' && clear && !window.confirm('确定清除个人文字和语音识别密钥吗？下次使用时需要重新输入。')) return
     const controller = new AbortController()
     request.current = controller
     setPending(action)
     setNotice('')
     setError(null)
     const key = keyInput.current?.value ?? ''
+    const asrKey = asrKeyInput.current?.value ?? ''
     try {
       if (action === 'save') {
-        const data = await modelApi.save(accountEmail, saved, draft, key, clear, controller.signal)
+        const data = await modelApi.save(accountEmail, saved, draft, key, clear, controller.signal, asrKey)
         if (controller.signal.aborted) return
         resetKey()
+        resetAsrKey()
         setSaved(data)
         setDraft(data)
         setManual(false)
         setNotice(clear ? '已清除个人密钥。' : '模型设置已保存。')
+      } else if (action === 'asr') {
+        if (!asr) return
+        const names = await modelApi.asrModels(accountEmail, saved, asr, asrKey, controller.signal)
+        if (controller.signal.aborted) return
+        setAsrModels(names)
+        setManualAsr(!names.includes(asr.model))
+        setNotice(names.length ? `已获取 ${names.length} 个模型，请选择支持语音转写的模型。` : '没有可用模型，请手动输入模型 ID。')
       } else {
         const names = await modelApi.models(accountEmail, saved, draft, key, controller.signal)
         if (controller.signal.aborted) return
@@ -128,9 +172,9 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
     } catch (err) {
       if (controller.signal.aborted) return
       const problem = failure(err)
-      if (problem.kind !== 'error') resetKey()
+      if (problem.kind !== 'error') { resetKey(); resetAsrKey() }
       setError(problem)
-      setAdvanced(true)
+      if (action !== 'asr') setAdvanced(true)
     } finally {
       if (!controller.signal.aborted) setPending(null)
     }
@@ -170,7 +214,7 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
             </select>
           </div>
           <div className="model-field">
-            <label htmlFor="model-choice">模型</label>
+            <label htmlFor="model-choice">文字模型</label>
             <div className="model-choice">
               <select id="model-choice" value={manual ? '' : draft.model} onChange={(event) => {
                 setManual(!event.target.value)
@@ -210,19 +254,70 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
             <label htmlFor="model-key">API Key</label>
             <input id="model-key" ref={keyInput} type="password" autoComplete="new-password"
               placeholder={keepKey ? '已保存，留空保留' : '请输入个人 API Key'} aria-describedby="model-key-help"
-              onPaste={(event) => {
-                // Password inputs silently join lines before the API can validate the pasted key.
-                if (/[\r\n]/.test(event.clipboardData.getData('text').trim())) {
-                  event.preventDefault()
-                  setNotice('')
-                  setError(new ModelError('API Key 中不能有换行，请只粘贴一行密钥。'))
-                }
-              }}
+              onPaste={checkPaste}
               onChange={(event) => { setHasKeyInput(!!event.target.value); setModels([]) }} />
             <small id="model-key-help">{saved.api_key_set && !keepKey ? '更换服务商或地址后，请重新输入密钥。' : '密钥保存后不再显示。切换到系统模型可清除。'}</small>
           </div>
         </div>
-        <p className="model-hint">获取模型会用此密钥查询服务商。生成时，文稿、模板和提示词会发送给所选服务商，费用由你的服务商账号承担。</p>
+        <p className="model-hint">生成时，文稿、模板和提示词会发送给文字模型服务商，费用由你的服务商账号承担。</p>
+        <section className="model-asr" aria-labelledby="asr-heading">
+          <h3 id="asr-heading">语音识别</h3>
+          <p className="model-hint">视频没有公开字幕时，音轨会发送给所选服务进行转写。个人转写使用独立密钥，由对应服务商计费。</p>
+          <div className="model-fields">
+            <div className="model-field">
+              <label htmlFor="asr-provider">转写服务</label>
+              <select id="asr-provider" value={asrService(asr)} onChange={(event) => switchAsr(event.target.value)}>
+                <option value="system">系统转写</option>
+                <option value="bailian">个人百炼（北京）</option>
+                <option value="custom">自定义（OpenAI 兼容）</option>
+              </select>
+              {!asr && <small>{saved.system_configured ? `使用系统百炼模型 ${bailianAsrModel}。` : '管理员尚未配置百炼密钥，可选择个人转写服务。'}
+                {saved.asr && ' 保存后将清除个人转写配置。'}</small>}
+            </div>
+            {asr && <>
+              <div className="model-field">
+                <label htmlFor="asr-model">语音识别模型</label>
+                <div className="model-choice">
+                  {asrModels.length > 0
+                    ? <select id="asr-model" value={manualAsr ? '' : asr.model} onChange={(event) => {
+                      setManualAsr(!event.target.value)
+                      setDraft({ ...draft, asr: { ...asr, model: event.target.value } })
+                    }}>
+                      {asrModels.map((name) => <option key={name} value={name}>{name}</option>)}
+                      <option value="">手动输入</option>
+                    </select>
+                    : <input id="asr-model" value={asr.model} maxLength={200} spellCheck={false}
+                      placeholder={asr.base_url === undefined ? bailianAsrModel : '例如 whisper-1'}
+                      onChange={(event) => setDraft({ ...draft, asr: { ...asr, model: event.target.value } })} />}
+                  {asr.base_url !== undefined && <button type="button" className="note-secondary" onClick={() => run('asr')}>
+                    {pending === 'asr' ? '获取中…' : '获取转写模型'}
+                  </button>}
+                </div>
+                {asrModels.length > 0 && manualAsr && <input aria-label="语音识别模型 ID" value={asr.model}
+                  maxLength={200} spellCheck={false} placeholder="例如 whisper-1"
+                  onChange={(event) => setDraft({ ...draft, asr: { ...asr, model: event.target.value } })} />}
+                <small>{asr.base_url === undefined ? '使用支持返回句级时间戳的百炼模型。'
+                  : '需支持 /audio/transcriptions 接口并返回 verbose_json.segments 时间段。'}</small>
+              </div>
+              {asr.base_url !== undefined && <div className="model-field">
+                <label htmlFor="asr-url">转写请求地址</label>
+                <input id="asr-url" type="url" value={asr.base_url} maxLength={2048} spellCheck={false}
+                  placeholder="https://api.example.com/v1" onChange={(event) => {
+                    resetAsrKey()
+                    setDraft({ ...draft, asr: { ...asr, base_url: event.target.value } })
+                  }} />
+                <small>填写可信服务商的公网 HTTPS 基址，可含 /v1。</small>
+              </div>}
+              <div className="model-field">
+                <label htmlFor="asr-key">转写 API Key</label>
+                <input id="asr-key" ref={asrKeyInput} type="password" autoComplete="new-password"
+                  placeholder={keepAsrKey ? '已保存，留空保留' : asr.base_url === undefined ? '请输入北京地域的百炼密钥' : '请输入转写服务密钥'}
+                  onPaste={checkPaste} onChange={(event) => { setHasAsrInput(!!event.target.value); setAsrModels([]) }} />
+                <small>密钥保存后不再显示。更换转写服务或地址后需重新输入。</small>
+              </div>
+            </>}
+          </div>
+        </section>
       </> : <>
         {saved.system_configured
           ? <p className="model-system"><span className="status-dot" /> 系统模型已配置 <strong>{saved.system_model}</strong></p>
@@ -230,7 +325,7 @@ function ModelEditor({ accountEmail, isAdmin, onBlockChange, initial, reload }: 
             ? <a href="/admin" target="_blank" rel="noopener">前往管理后台配置</a> : '联系管理员配置'}。</p>}
         {saved.api_key_set && <label className="model-clear">
           <input type="checkbox" aria-label="清除已保存的密钥" checked={clear} onChange={(event) => setClear(event.target.checked)} />
-          清除已保存的密钥
+          清除已保存的个人密钥
           <small>不勾选将保留个人配置</small>
         </label>}
       </>}
@@ -264,12 +359,12 @@ export default function ModelSettings(props: ModelSettingsProps) {
       <div>
         <p className="eyebrow">MODEL SETTINGS <span>✳</span></p>
         <h1>模型设置</h1>
-        <p className="subtitle">选择生成视频笔记和整理文稿时使用的文字模型。</p>
+        <p className="subtitle">选择整理笔记的文字模型和无字幕视频的语音识别服务。</p>
       </div>
     </div>
     {error ? <Problem error={error} refresh={reload} /> : loaded?.account === accountEmail
       ? <ModelEditor key={accountEmail} {...props} initial={loaded.config} reload={reload} />
       : <p className="notes-empty" role="status">正在加载模型设置…</p>}
-    <p className="model-footnote">两种模型都受账号累计调用上限约束。没有字幕时，自动转写仍使用管理员配置的阿里云百炼。</p>
+    <p className="model-footnote">系统模型和个人模型都受账号累计调用上限约束。获取模型列表会向相应服务商发送该服务的密钥。</p>
   </div>
 }

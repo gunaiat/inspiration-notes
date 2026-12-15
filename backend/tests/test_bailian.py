@@ -86,6 +86,7 @@ def test_request_and_fragmented_stream(monkeypatch):
     assert payload["max_tokens"] == 8192
     system, user = payload["messages"]
     assert system["role"] == "system" and SOURCE["text"] not in system["content"]
+    assert "Markdown 表格" in system["content"] and "不附加字幕时间戳" in system["content"]
     assert user["role"] == "user" and json.loads(user["content"]) == SOURCE
     assert KEY.encode() not in request.content
 

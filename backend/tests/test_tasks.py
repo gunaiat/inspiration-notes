@@ -1,8 +1,11 @@
 """Task API uses real authentication sessions and persists per-account data."""
 
+from contextlib import closing
 from datetime import datetime
 
 import pytest
+
+from app.database import connect
 
 
 def test_task_lifecycle_persistence_and_isolation(clients):
@@ -34,6 +37,25 @@ def test_task_lifecycle_persistence_and_isolation(clients):
     assert alice.delete(f"/api/tasks/{task['id']}", headers={"X-Expected-Account": "alice@example.com"}).status_code == 204
     assert alice.delete(f"/api/tasks/{task['id']}").status_code == 404
     assert alice.get("/api/tasks").json() == []
+
+
+def test_migrate_recent_models_only_from_the_owners_saved_notes(clients):
+    alice, bob, _ = clients
+    url = "https://www.bilibili.com/video/BV1xx411c7mD/"
+    original = {"title": "旧笔记", "content": "正文", "model": "school/model:v2"}
+    note = alice.post("/api/notes", json=original).json()
+    for user in alice, bob:
+        assert user.post("/api/tasks", json={"url": url}).is_success
+    with closing(connect()) as db, db:
+        # Simulate the schema that recorded the model only on the note. A
+        # mismatched link must not disclose another account's model name.
+        db.execute("ALTER TABLE tasks DROP COLUMN model")
+        db.execute("UPDATE tasks SET status='completed', note_id=?", (note["id"],))
+    [done] = alice.get("/api/tasks").json()
+    assert done["model"] == original["model"]
+    assert alice.get("/api/tasks/" + done["id"]).json()["model"] == original["model"]
+    [unrelated] = bob.get("/api/tasks").json()
+    assert "model" not in unrelated
 
 
 @pytest.mark.parametrize("url", [

@@ -15,7 +15,8 @@
   line-height: 1.95;
   overflow-wrap: anywhere;
 }
-.note-reader > h2:first-child { font-size: clamp(24px, 3.5cqi, 34px); line-height: 1.45; margin: 0 0 1em; }
+.note-reader .note-heading { margin: 0 0 1.6em; }
+.note-reader .note-heading h2 { font-size: clamp(24px, 3.5cqi, 34px); line-height: 1.45; margin: 0; }
 .note-reader h1, .note-reader h2, .note-reader h3 { margin: 1.5em 0 .55em; line-height: 1.6; }
 .note-reader h1, .note-reader h2 { font-size: 21px; }
 .note-reader h3 { font-size: 18px; }

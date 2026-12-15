@@ -63,8 +63,7 @@
 .video-custom { display: flex; gap: 12px; align-items: center; }
 .video-custom select { border-radius: 8px; border: 1px solid #dde5df; background: white; font: inherit; padding: 7px; max-width: 68%; color: inherit; }
 .video-options { align-items: baseline; flex-wrap: wrap; }
-.video-options label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
-.video-options input { margin: 0; accent-color: #315e4c; }
+.asr-method { margin: 10px 0 0; overflow-wrap: anywhere; color: #577161; font-size: 12px; line-height: 1.7; }
 .video-options details { flex: 1; min-width: 140px; }
 .video-options summary { cursor: pointer; font-weight: 550; }
 .video-options textarea { margin-top: 10px; display: block; width: 100%; padding: 12px; border: 1px solid #dde5df; color: inherit; font: inherit; line-height: 1.6; resize: vertical; border-radius: 8px; }
@@ -86,8 +85,10 @@
 .video-recent { padding: 0 20px; }
 .video-recent button { background: white; border: none; color: #456656; display: flex; width: 100%; align-items: center; gap: 14px; padding: 18px 0; font-size: 14px; }
 .video-recent button + button { border-top: 1px solid #edf1ed; }
-.video-recent button span { flex: 1; min-width: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.video-recent button:hover span { text-decoration: underline; }
+.recent-heading { display: flex; flex: 1; min-width: 0; align-items: center; gap: 5px 9px; text-align: left; }
+.recent-heading > span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.recent-heading .note-model { flex: none; max-width: min(45%, 220px); }
+.video-recent button:hover .recent-title { text-decoration: underline; }
 .video-recent small { max-width: 25%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #6a7e72; }
 .video-recent [data-state="failed"] { color: #a14c3c; }
 .video-recent [data-state="completed"] { color: #32704a; }
@@ -108,5 +109,7 @@
   .video-config { flex-wrap: wrap; }
   .video-recent { padding: 0 13px; }
   .video-recent button { gap: 8px; }
+  .recent-heading { flex-wrap: wrap; }
+  .recent-heading .note-model { max-width: 100%; }
   .video-recent small:not([data-state]) { display: none; }
 }

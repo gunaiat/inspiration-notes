@@ -8,11 +8,11 @@ const user = {
   calls: 2, total_tokens: 348, ai_call_limit: null,
 }
 const overview = {
-  users: [user], note_count: 4, file_count: 1,
+  users: [user], note_count: 4,
   events: [{ actor: account, action: 'settings_saved', target: null, created_at: 5678 }],
 }
 const fields = {
-  version: 4, registration_enabled: true, upload_limit_mb: 3, ai_model: 'qwen-plus',
+  version: 4, registration_enabled: true, ai_model: 'qwen-plus',
   mail_backend: 'smtp', smtp_host: 'smtp.example.com', smtp_port: 587, smtp_security: 'starttls',
   smtp_from: account, smtp_username: account,
 }
