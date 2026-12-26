@@ -22,12 +22,14 @@ _pending: set[str] = set()
 _lock = Lock()
 
 
-def preset_key(template_id: str, name: str, template: str) -> str | None:
-    if template_id not in ("course", "detailed", "brief", "tutorial"):
+def preset_key(template_id: str, name: str, template: str, detail: str = "standard", prompt_version: int = 1) -> str | None:
+    if template_id not in ("course", "detailed", "brief", "tutorial", "technical", "interview", "meeting", "reading"):
         return None
     # Include the exact prompt and name. Clients control these fields, so a
     # modified prompt can never supply a cached answer for a different one.
-    return sha256(json.dumps([_FORMAT_VERSION, template_id, name, template]).encode()).hexdigest()
+    # Keep the previous standard preset addressable through the classic prompt.
+    options = [] if (prompt_version, detail) == (1, "standard") else [prompt_version, detail]
+    return sha256(json.dumps([_FORMAT_VERSION, template_id, name, template, *options]).encode()).hexdigest()
 
 
 def _key(url: str) -> str:

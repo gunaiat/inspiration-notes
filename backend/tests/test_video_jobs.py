@@ -622,6 +622,27 @@ def submit(client, headers=ALICE, *, version=0, **changes):
     return "/api/tasks/" + result.json()["id"]
 
 
+@pytest.mark.parametrize("url", ["https://b23.tv/demo", "https://www.bilibili.com/video/av3/?p=2"])
+def test_previewed_alias_can_be_reopened_after_metadata_expires_offline(clients, monkeypatch, url):
+    from app import video_preview
+
+    alice, bob, _ = clients
+    monkeypatch.setattr(video_preview, "_recent", {})
+    metadata = bilibili.Metadata("公开课", "老师", "", (bilibili.Part(2, "下篇", 240, CANONICAL),))
+    lookup = AsyncMock(return_value=(metadata, 2))
+    monkeypatch.setattr(bilibili, "metadata", lookup)
+    body = {**STANDARD, "url": url, "prompt_version": 2}
+    first = alice.post("/api/tasks/preview", headers=ALICE, json=body).json()
+    assert first["cache"] == "none" and first["url"] == CANONICAL
+    assert finished(alice, submit(alice, **body))["status"] == "completed"
+    video_preview._recent.clear()
+    lookup.side_effect = bilibili.ConnectionFailure("offline")
+    second = bob.post("/api/tasks/preview", headers=BOB, json=body).json()
+    assert second["offline"] and second["cache"] == "full" and second["url"] == CANONICAL
+    assert not second["notes"]
+    assert bob.get(STATUS).json()["calls"] == 0
+
+
 def test_cache_rewrites_independent_copies_and_never_reads_user_edits(clients, monkeypatch):
     alice, bob, _ = clients
     bilibili.resolve.return_value = AUDIO
@@ -689,6 +710,52 @@ def test_layout_change_reuses_transcript_but_not_old_markdown(clients, monkeypat
     [note] = bob.get("/api/notes").json()
     assert "[00:" not in note["content"]
     assert bob.get(f"/api/notes/{note['id']}/source", headers=BOB).json()["transcript"] == TRANSCRIPT
+
+
+def test_cache_only_never_starts_a_paid_call_and_refresh_reuses_only_public_transcript(clients):
+    alice, bob, _ = clients
+    options = {**STANDARD, "detail": "deep", "prompt_version": 2, "template_id": "technical"}
+    free = {**options, "cache_mode": "only"}
+    assert alice.post(GENERATE, headers=ALICE, json=free).status_code == 409
+    assert not alice.get("/api/tasks").json()
+    bilibili.resolve.assert_not_awaited()
+    assert finished(alice, submit(alice, **options))["status"] == "completed"
+    assert "反例" in bailian.stream.call_args.kwargs["instructions"]
+    for changed in ({"instructions": "额外"}, {"prompt_version": 1}, {"detail": "concise"}, {"model_mode": "personal"}):
+        assert bob.post(GENERATE, headers=BOB, json={**free, **changed}).status_code == 409
+    hit = finished(bob, submit(bob, BOB, **free))
+    assert hit["message"] == video_cache.HIT
+    assert bob.get(STATUS).json()["calls"] == 0
+    source = bob.get("/api/notes/" + hit["note_id"] + "/source", headers=BOB).json()
+    assert source["detail"] == "deep" and source["prompt_version"] == 2
+    new = finished(bob, submit(bob, BOB, **options, cache_mode="refresh"))
+    assert new["message"] != video_cache.HIT and new["note_id"] != hit["note_id"]
+    assert bilibili.resolve.await_count == 1 and bailian.stream.call_count == 2
+    assert bob.get(STATUS).json()["calls"] == 1
+    set_limit(1)
+    assert alice.post(GENERATE, headers=ALICE, json={**options, "cache_mode": "refresh"}).status_code == 429
+    assert finished(alice, submit(alice, **free))["message"] == video_cache.HIT
+
+
+def test_temporary_model_choice_is_scoped_to_one_video_and_does_not_mix_asr_or_cache(clients):
+    alice = clients[0]
+    personal = {
+        "version": 0, "enabled": True, "provider": "custom", "base_url": "https://example.com/v1",
+        "model": "personal-note", "api_key": "my-personal-key",
+        "asr": {"model": "personal-asr", "api_key": "my-asr-key"},
+    }
+    assert alice.put("/api/me/model", headers=ALICE, json=personal).is_success
+    bilibili.resolve.return_value = AUDIO
+    assert finished(alice, submit(alice, version=1, model_mode="system"))["model"] == "test-note-model"
+    assert speech.transcribe.await_args.kwargs["api_key"] == KEY
+    assert alice.get(STATUS).json()["personal"]
+    switch = {**personal, "version": 1, "enabled": False}
+    assert alice.put("/api/me/model", headers=ALICE, json=switch).is_success
+    assert finished(alice, submit(alice, version=2, model_mode="personal"))["model"] == "personal-note"
+    assert speech.transcribe.await_args.kwargs["api_key"] == "my-asr-key"
+    assert not alice.get(STATUS).json()["personal"]
+    assert finished(alice, submit(alice, version=2))["message"] == video_cache.HIT
+    assert bailian.stream.call_count == 2
 
 
 def test_cache_isolated_from_nonstandard_inputs_and_personal_models_in_both_directions(clients):
