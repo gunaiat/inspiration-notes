@@ -11,6 +11,58 @@ _CHUNK_CHARS = 12_000
 _CUE = re.compile(r"^\[[0-9]{2}:[0-5][0-9]:[0-5][0-9]\][ \t]", re.M)
 _EMPTY = "模型未返回笔记内容，请重试。"
 
+_DEPTH = {
+    "concise": "简洁：优先保留能改变结论的事实、数字与限定条件。每节聚焦一个结论和最有用的证据，合并同义例子。",
+    "standard": "标准：每节交代关键观点、依据和一个有代表性的例子。论证依赖具体数据时保留数值和单位。",
+    "deep": "深入：逐层还原前提、推理、反例和适用边界。保留原文中的关键数据、操作细节和典型案例，说明案例如何支撑结论。",
+}
+_EDITORIAL = (
+    "按模板组织内容，原文支持时用短段引出问题，用小标题区分观点，比较多个对象时用表格，步骤用有序列表。"
+    "用 Markdown 引用块突出原文中确有其句的关键原话。代码用带语言的围栏代码块，不得编造代码、引用、人物或数值。"
+    "写完后静默检查各主题的关键事实、案例、数字和例外是否有遗漏，核对数字单位和前提，去掉重复段落。只返回成稿。"
+)
+
+
+def writing_instructions(extra: str, detail: str, version: int, *, brief: bool) -> str:
+    """Version 1 standard reproduces the previous writing instructions."""
+    rules = [_EDITORIAL] if version == 2 else []
+    if detail != "standard" or version == 2:
+        rules.append(_DEPTH[detail])
+        if brief:
+            rules.append("精华速读本次压缩至 100 字以内。" if detail == "concise"
+                         else "精华速读以 200 字为上限。深入时优先增加证据密度。")
+    return "\n".join(filter(None, [*rules, extra]))
+
+
+def _distinct_chapters(chapters: list[str]) -> list[str]:
+    """Remove repeated prose across chapters, leaving tables, lists and code intact."""
+    seen: set[str] = set()
+    result = []
+    for chapter in chapters:
+        blocks = chapter.split("\n\n")
+        # Keep a chapter with fenced code verbatim, including blank lines in the code.
+        if re.search(r"^ {0,3}(```|~~~)", chapter, re.M):
+            result.append(chapter)
+            continue
+        kept, headings = [], []
+        for block in blocks:
+            if match := re.fullmatch(r"(#{1,6}) .+", block):
+                # Flush the heading chain only when its section retains content.
+                level = len(match[1])
+                headings = [(depth, h) for depth, h in headings if depth < level]
+                headings.append((level, block))
+                continue
+            if (len(block) >= 32 and "\n" not in block and block[0].isalpha()
+                    and "|" not in block and not block.endswith(("：", ":")) and block in seen):
+                continue
+            kept.extend(h for _, h in headings)
+            headings.clear()
+            kept.append(block)
+        seen.update(blocks)
+        if kept:
+            result.append("\n\n".join(kept))
+    return result
+
 
 def _split(text: str) -> list[str]:
     """Prefer whole timed cues. Split oversized cues at paragraphs, sentences or finally characters."""
@@ -53,6 +105,7 @@ async def generate(
     progress: Callable[[str], Awaitable[None]], record_usage: Callable[[dict | None], Awaitable[None]],
     completed: dict[int, str] | None = None,
     on_chapter: Callable[[int, str], Awaitable[None]] | None = None,
+    concise: bool = False,
 ) -> str:
     async def complete(source: str, requirements: str) -> str:
         stream = bailian.stream(
@@ -83,8 +136,9 @@ async def generate(
 
     parts = _split(text)
     chapters = []
+    limit = 100 if concise else 200
     detail = (
-        "只写本段最重要的结论和证据，不超过 200 字。" if brief else
+        f"只写本段最重要的结论和证据，不超过 {limit} 字。" if brief else
         "先在首段用 150 字以内概括本章的结论与关键依据，再按模板展开细节，保留数据、例子与适用条件。"
         "正文使用三级或更深的标题，省略全片摘要、目录和课后自测。"
     )
@@ -103,9 +157,10 @@ async def generate(
         chapters.append(chapter)
 
     await progress("正在整合各段要点并去重")
+    chapters = _distinct_chapters(chapters) or chapters
     material = _overview_material(chapters)
     goal = (
-        "正文不超过 200 字，只给出核心结论和最多三个关键依据，不逐章回顾。" if brief else
+        f"正文不超过 {limit} 字，只给出核心结论和最多三个关键依据，不逐章回顾。" if brief else
         "用「## 摘要」概括全片主旨、关键依据和结论，并保留模板要求的全片内容，如课后自测。"
         "各章详细笔记将在下方自动附上，不要复述章节或输出目录。"
     )

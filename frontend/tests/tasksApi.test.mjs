@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isRunning, tasksApi } from '../build/tests/tasksApi.js'
+import { generationLink, isRunning, tasksApi } from '../build/tests/tasksApi.js'
 import { notesApi } from '../build/tests/notesApi.js'
 
 const account = 'alice@example.com'
@@ -27,6 +27,41 @@ function mockFetch(t, ...responses) {
   })
   return requests
 }
+
+const page = { part: 2, title: '第二集', duration: 708, url: input.url }
+const preview = {
+  ...page, author: '作者', cover: '', parts: [page], notes: [], offline: false, cache: 'full', cache_model: 'demo',
+}
+
+test('preview and generation share the model version, part, prompt and detail without implicit paid retries', async t => {
+  const options = { ...input, url: 'https://b23.tv/abc', instructions: '', model_mode: 'system', detail: 'deep', prompt_version: 2 }
+  const requests = mockFetch(t, Response.json(preview), Response.json({detail: 'Cache unavailable'}, {status: 409}), Response.json(task))
+  const { signal } = new AbortController()
+  const data = await tasksApi.preview(account, { ...options, cache_mode: 'refresh', source_note_id: 'private' }, 12, signal)
+  assert.deepEqual(data, preview)
+  assert.equal(requests[0].url, '/api/tasks/preview')
+  assert.equal(requests[0].method, 'POST')
+  assert.equal(requests[0].signal, signal)
+  assert.deepEqual(JSON.parse(requests[0].body), options)
+  assert.equal(generationLink(options.url, { ...data, cache: 'none' }), options.url)
+  assert.equal(generationLink(options.url, data), page.url)
+  const free = { ...options, url: page.url, cache_mode: 'only' }
+  await assert.rejects(tasksApi.generate(account, free, 12), /缓存已不可用，本次未扣额度/)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(JSON.parse(requests[1].body), free)
+  const refresh = { ...free, cache_mode: 'refresh' }
+  await tasksApi.generate(account, refresh, 12)
+  assert.deepEqual(JSON.parse(requests[2].body), refresh)
+  assert.ok(requests.every(request => request.headers.get('X-Expected-Model-Version') === '12'))
+})
+
+test('reject invalid preview part, duration, cache state and malformed note references', async t => {
+  const bad = [{part: 1}, {duration: -1}, {cache: 'maybe'}, {notes: [{id: 1}]}]
+  mockFetch(t, ...bad.map(value => Response.json({ ...preview, ...value })))
+  for (const _ of bad) {
+    await assert.rejects(tasksApi.preview(account, input, 0, new AbortController().signal), /数据无效/)
+  }
+})
 
 test('legacy bookmarks and finished jobs do not need polling', async (t) => {
   const states = ['awaiting_integration', 'resolving', 'transcribing', 'generating', 'completed', 'failed', 'cancelled']

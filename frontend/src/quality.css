@@ -1,0 +1,12 @@
+.quality-dialog { color: #294538; width: min(530px, 93vw); max-height: 80dvh; padding: 22px 26px; border: 1px solid #dce8df; border-radius: 18px; box-shadow: 0 20px 65px #122e2033; }
+.quality-dialog::backdrop { background: #112f2344; }
+.quality-dialog header { display:flex; justify-content:space-between; align-items:center; }
+.quality-dialog h2 { font-size: 20px; margin:0; }
+.quality-dialog header button.text-button { font-size: 22px; }
+.quality-dialog small, .quality-dialog footer { font-size:12px; color:#55735e; }
+.quality-dialog p { color:#5a7064; font-size:13px; line-height:1.8; }
+.quality-dialog h3 { font-size:15px; margin:18px 0 8px; }
+.quality-dialog details { font-size:14px; padding:10px 2px; border-top:1px solid #ebf0ed; overflow-wrap:anywhere; }
+.quality-dialog summary { cursor:pointer; }
+.quality-dialog details p { background:#f4f7f3; border-radius:9px; padding:10px 14px; margin:8px 0 0; }
+.quality-dialog footer { display:block; text-align:left; margin:16px 0 0; padding:0; }

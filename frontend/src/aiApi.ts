@@ -87,7 +87,7 @@ const maxLine = 512 * 1024
 const maxOutput = 32_000
 const maxStreamBytes = 4 * 1024 * 1024
 
-async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+export async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
   const reader = body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const cancel = () => { void reader.cancel().catch(() => {}) }

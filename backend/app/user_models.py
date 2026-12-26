@@ -185,6 +185,26 @@ def asr_configuration(owner_id: str, *, expected_version: int | None = None) -> 
     return ModelConfig(key, DEFAULT_ASR_MODEL, None, config.version)
 
 
+VideoMode = Literal["default", "system", "personal"]
+
+
+def video_configuration(
+    owner_id: str, mode: VideoMode, *, expected_version: int | None = None,
+) -> tuple[ModelConfig, ModelConfig]:
+    """Resolve both services for this task without changing the account's defaults."""
+    saved = _snapshot(owner_id, expected_version)
+    personal = saved.enabled if mode == "default" else mode == "personal"
+    if personal:
+        text = ModelConfig(saved.api_key, saved.model, saved.base_url, saved.version)
+        if saved.asr:
+            asr = saved.asr
+            return text, ModelConfig(asr.api_key, asr.model, asr.base_url, saved.version, personal_asr=True)
+    key, model = settings.ai_configuration()
+    if not personal:
+        text = ModelConfig(key, model, None, saved.version)
+    return text, ModelConfig(key, DEFAULT_ASR_MODEL, None, saved.version)
+
+
 @router.get("", response_model_exclude_none=True)
 def get_model(current: ModelInput = Depends(_load)) -> ModelStatus:
     return _status(current)

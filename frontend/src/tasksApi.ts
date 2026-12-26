@@ -34,6 +34,44 @@ export interface GenerateTaskInput {
   template: string
   instructions: string
   source_note_id?: string
+  model_mode?: 'default' | 'system' | 'personal'
+  detail?: 'concise' | 'standard' | 'deep'
+  prompt_version?: 1 | 2
+  cache_mode?: 'auto' | 'only' | 'refresh'
+}
+
+export interface VideoPreview {
+  url: string
+  title: string
+  author: string
+  cover: string
+  part: number
+  duration: number
+  parts: { part: number; title: string; duration: number; url: string }[]
+  notes: { id: string; title: string; updated_at: string; model: string | null; template_id: string }[]
+  cache: 'full' | 'source' | 'none'
+  cache_model: string | null
+  offline: boolean
+}
+
+// On first generation the server resolves and stores the submitted short/av alias itself.
+// A previewed snapshot is addressed directly, including when a redirect is no longer reachable.
+export function generationLink(link: string, preview?: VideoPreview) {
+  return preview && preview.cache !== 'none' ? preview.url : link
+}
+
+function isPreview(value: unknown): value is VideoPreview {
+  if (!value || typeof value !== 'object') return false
+  const p = value as VideoPreview
+  return [p.title, p.author, p.cover, p.url].every((field) => typeof field === 'string')
+    && Number.isInteger(p.part) && p.part > 0 && Number.isFinite(p.duration) && p.duration >= 0 && typeof p.offline === 'boolean'
+    && ['full', 'source', 'none'].includes(p.cache) && (p.cache_model === null || typeof p.cache_model === 'string')
+    && Array.isArray(p.parts) && p.parts.every((part) => part && Number.isInteger(part.part)
+      && part.part > 0 && Number.isFinite(part.duration) && part.duration >= 0 && typeof part.title === 'string' && typeof part.url === 'string')
+    && p.parts.some(part => part.part === p.part && part.url === p.url && part.duration === p.duration)
+    && Array.isArray(p.notes) && p.notes.every((note) => note && typeof note.title === 'string'
+      && typeof note.id === 'string' && typeof note.updated_at === 'string' && typeof note.template_id === 'string'
+      && (note.model === null || typeof note.model === 'string'))
 }
 
 export function isRunning(task: Task) {
@@ -90,12 +128,17 @@ async function request<T>(account: string, path: string, options: RequestInit, v
     throw new Error('无法连接服务。请刷新列表确认操作结果后再重试。')
   }
   if (!response.ok) {
+    if (path === '/preview' && response.status === 422) {
+      const reason = await response.json().catch(() => null)
+      throw new Error(typeof reason?.detail === 'string' ? reason.detail : '无法读取视频信息。')
+    }
     if (path === '/generate' && response.status === 404) throw new Error('未找到原笔记，请检查笔记是否已删除。')
     if (response.status === 409) {
       const details = await response.json().catch(() => null)
       if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
       if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
       if (details?.detail === 'Source unavailable') throw new Error('原文不可用或分 P 不匹配，请核对原笔记或选择重新解析。')
+      if (details?.detail === 'Cache unavailable') throw new Error('缓存已不可用，本次未扣额度。请重新检查后再试。')
       throw new Error('任务正在处理或状态已变化，请刷新任务记录。')
     }
     throw new Error(httpErrors[response.status] ?? `请求失败（${response.status}），请稍后重试。`)
@@ -114,11 +157,17 @@ export const tasksApi = {
   },
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id }: GenerateTaskInput, modelVersion: number) =>
+  preview: (account: string, { url, note_type, template_id, template, instructions, model_mode, detail, prompt_version }: GenerateTaskInput, modelVersion: number, signal: AbortSignal) =>
+    request(account, '/preview', {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version }),
+    }, isPreview),
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, cache_mode }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, cache_mode }),
     }, isTask),
   resume: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),

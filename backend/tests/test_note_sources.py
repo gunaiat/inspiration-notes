@@ -96,7 +96,7 @@ def test_source_survives_edits_and_task_deletion_until_note_is_deleted(clients):
         assert response.status_code == status and "例题" not in response.text
     expected = {
         "url": URL, "title": VIDEO.title, "duration": VIDEO.duration,
-        "transcript": TEXT, "kind": "asr", "template_id": "course", "precise": False, "version": 0,
+        "transcript": TEXT, "kind": "asr", "template_id": "course", "precise": False, "version": 0, "detail": None, "prompt_version": None,
     }
     response = alice.get(source_path, headers=ALICE)
     assert response.headers["Cache-Control"] == "no-store" and response.json() == expected
@@ -145,7 +145,7 @@ def test_old_database_requires_import_before_recognising_source_header(clients):
     assert alice.post("/api/notes/import-legacy", headers=ALICE).json() == {"imported": 1}
     assert alice.get(path, headers=ALICE).json() == {
         "url": URL, "title": "旧标题", "kind": "legacy", "duration": 0, "transcript": "", "template_id": "",
-        "precise": False, "version": 0,
+        "precise": False, "version": 0, "detail": None, "prompt_version": None,
     }
     assert bob.get(path, headers=BOB).status_code == 404
 
@@ -172,7 +172,7 @@ def test_legacy_linked_task_must_belong_to_note_owner(clients):
     link_task(alice, note["id"])
     assert alice.get(path, headers=ALICE).json() == {
         "url": URL, "title": VIDEO.title, "kind": "legacy", "duration": 0, "transcript": "", "template_id": "course",
-        "precise": False, "version": 0,
+        "precise": False, "version": 0, "detail": None, "prompt_version": None,
     }
 
 
