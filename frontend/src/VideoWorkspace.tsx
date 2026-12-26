@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { aiApi, type AiStatus } from './aiApi'
-import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { confirmResume, generationLink, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task, type GenerateTaskInput } from './tasksApi'
+import { modelApi, bailianAsrModel, type ModelConfig } from './modelApi'
+import PreviewCard, { usePreview } from './VideoPreview'
+import { detailNames } from './noteReview'
 import { templatesApi, type SavedTemplate } from './templatesApi'
 import { templateOptions } from './noteTemplates'
 import { videoIcons, videoTypes } from './videoTypes'
 import { extractVideoLink, supportedLink } from './videoLink'
 import './video.css'
+import './videoPreview.css'
 
 interface Props {
   account: string
@@ -41,6 +45,11 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const [templates, setTemplates] = useState<SavedTemplate[]>([])
   const [templateError, setTemplateError] = useState('')
   const [instructions, setInstructions] = useState('')
+  const [expanded, setExpanded] = useState(() => videoTypes.slice(4).some(type => type.id === initialType))
+  const [depth, setDepth] = useState<keyof typeof detailNames>('standard')
+  const [version, setVersion] = useState<1 | 2>(2)
+  const [settings, setSettings] = useState<ModelConfig>()
+  const [choice, setChoice] = useState<'system' | 'personal'>()
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [checking, setChecking] = useState(0)
   const [statusError, setStatusError] = useState('')
@@ -56,8 +65,28 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const preset = videoTypes.find((type) => type.id === selection)
   const custom = templates.find((item) => item.id === selection)
   const exhausted = status?.call_limit != null && status.calls >= status.call_limit
-  const cacheable = !source && !!preset && !instructions.trim() && status && !status.personal
-  const canGenerate = status?.configured && !statusError && (!exhausted || cacheable)
+  const personal = choice ? choice === 'personal' : !!status?.personal
+  const model = personal ? settings?.model : settings?.system_model
+  const configured = personal ? settings?.api_key_set : settings?.system_configured
+  const personalAsr = personal && settings?.asr
+  const speechModel = personalAsr ? personalAsr.model : bailianAsrModel
+  const asrHost = personalAsr ? (personalAsr.base_url ? new URL(personalAsr.base_url).host : '个人百炼') : '系统百炼'
+  const link = extractVideoLink(url)
+  const payload: GenerateTaskInput = {
+    url: link, template_id: selection, note_type: preset?.name ?? custom?.name ?? '',
+    template: preset?.prompt ?? custom?.content ?? '', instructions, source_note_id: source,
+    detail: depth, prompt_version: version, model_mode: personal ? 'personal' : 'system',
+  }
+  const preview = usePreview(account, status?.model_version, payload, checking)
+  const cacheable = !source && !!preset && !instructions.trim() && !personal
+  const hit = cacheable && preview.data?.cache === 'full'
+  const overlong = (preview.data?.duration ?? 0) > 7200
+  const canPay = !!configured && !exhausted
+  const freeOnly = hit || (!canPay && cacheable && !!preview.error)
+  const canGenerate = !!status && !statusError && !preview.pending && !overlong && (canPay || freeOnly)
+  const compact = videoTypes.slice(0, 4)
+  if (preset && !compact.includes(preset)) compact[3] = preset
+  const hiddenTypes = videoTypes.filter(type => !compact.includes(type))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -70,13 +99,16 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   useEffect(() => {
     const controller = new AbortController()
     function check() {
-      aiApi.status(account, controller.signal).then((next) => {
+      Promise.all([aiApi.status(account, controller.signal), modelApi.get(account, controller.signal)]).then(([next, saved]) => {
         if (controller.signal.aborted) return
+        if (next.model_version !== saved.version) throw new Error('模型设置已更新，请重新检查。')
+        setSettings(saved)
         setStatusError('')
         setStatus(next)
       }).catch((err: unknown) => {
         if (controller.signal.aborted) return
         setStatus(null)
+        setSettings(undefined)
         setStatusError(message(err))
       })
     }
@@ -117,23 +149,27 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [account, refresh, onOpen])
 
-  async function generate(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault()
-    if (busy || !canGenerate) return
-    const link = extractVideoLink(url)
+    void generate(false)
+  }
+
+  async function generate(force: boolean) {
+    if (busy || !canGenerate || !status || (force && !canPay)) return
     if (!supportedLink(link)) {
       setError('请粘贴 B 站视频链接、b23.tv 短链接或 BV 号。')
       input.current?.focus()
       return
     }
     if (!preset && !custom) return setError('请选择一个可用的笔记类型。')
+    if (force && !window.confirm('跳过缓存正文，使用「' + model + '」另写一篇笔记？消耗 1 次生成额度，保留已有笔记。')) return
     setSubmitting(true)
     setError('')
     setUrl(link)
     try {
       const created = await tasksApi.generate(account, {
-        url: link, note_type: preset?.name ?? custom!.name, template_id: selection,
-        template: preset?.prompt ?? custom!.content, instructions, source_note_id: source,
+        ...payload, url: generationLink(link, preview.data),
+        cache_mode: force ? 'refresh' : freeOnly ? 'only' : 'auto',
       }, status.model_version)
       submitted.current = created.id
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
@@ -177,7 +213,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       <div><p className="eyebrow">VIDEO NOTES <span>✳</span></p><h1>视频转笔记</h1></div>
       <button className="text-button video-alt" onClick={onImport}><Icon name="upload" size={16} />导入字幕或文稿</button>
     </div>
-    <form className="video-form" onSubmit={generate}>
+    <form className="video-form" onSubmit={submit}>
       <fieldset disabled={busy}>
         <label htmlFor="video-link" className="video-label">视频链接</label>
         <div className="video-link-box">
@@ -195,6 +231,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
             }} />
           {url && <button type="button" aria-label="清除链接" onClick={() => { setReuse(undefined); setUrl(''); setError(''); input.current?.focus() }}>×</button>}
         </div>
+        {preview.pending && !preview.card && <p role="status" className="preview-status"><span className="video-spinner" />正在解析视频并查找已有笔记…</p>}
+        {preview.error && <div className="preview-status" role="status"><span>预览暂不可用。{preview.error}</span>
+          <button type="button" className="text-button" onClick={preview.retry}>重试</button></div>}
+        {preview.card && <PreviewCard key={preview.card.url} data={preview.card} onOpen={onOpen} onRetry={preview.retry}
+          onSelect={next => { setUrl(next); setError('') }} />}
+        {overlong && <p className="auth-error">当前分 P 超过 2 小时，请选择其他分 P 或分段导入字幕。</p>}
         {source && <div className="reuse-transcript">
           <span><strong>复用已保存的原文</strong>　跳过解析和转写，生成另一篇笔记。原笔记会保留。</span>
           <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>改为重新解析</button>
@@ -203,12 +245,16 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           <button className="text-button" type="button" onClick={() => onTemplates(url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
         </div>
         <div className="video-types" role="radiogroup" aria-labelledby="video-type-label">
-          {videoTypes.map((type) => <label key={type.id} className="video-type" data-type={type.id}>
+          {(expanded ? videoTypes : compact).map((type) => <label key={type.id} className="video-type" data-type={type.id}>
             <input type="radio" name="type" value={type.id} checked={selection === type.id}
               onChange={() => { setSelection(type.id); setError('') }} />
             <div><span><Icon name={type.id} size={20} /></span>{selection === type.id && <i><Icon name="check" size={13} /></i>}</div>
             <strong>{type.name}</strong><small>{type.description}</small>
           </label>)}
+        </div>
+        <div className="preset-more">
+          <button type="button" className="text-button" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>{expanded ? '收起更多类型' : '＋ ' + hiddenTypes.map(type => type.name).join('、')}</button>
         </div>
         {templates.length > 0 && <label className="video-custom">我的模板
           <select value={custom?.id ?? ''} onChange={(event) => { setSelection(event.target.value || 'course'); setError('') }}>
@@ -218,6 +264,29 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </label>}
         {templateError && <p className="auth-error">自定义模板加载失败，仍可使用预设。{templateError}</p>}
         {!preset && !custom && <p className="auth-notice">请确认所选自定义模板仍然可用，或选择上方预设。</p>}
+        <div className="video-settings">
+          <div>
+            <span className="video-label" id="detail-label">详细程度</span>
+            <div className="note-depth" role="group" aria-labelledby="detail-label">
+              {(Object.keys(detailNames) as (keyof typeof detailNames)[]).map(key => <button key={key} type="button"
+                aria-pressed={depth === key} onClick={() => setDepth(key)}>{detailNames[key]}</button>)}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="video-model" className="video-label">本次生成模型</label>
+            <select id="video-model" value={personal ? 'personal' : 'system'} disabled={!settings}
+              onChange={event => { setChoice(event.target.value as 'system' | 'personal'); setError('') }}>
+              <option value="system">系统 · {settings?.system_model || '未配置'}</option>
+              <option value="personal" disabled={!settings?.api_key_set}>个人 · {settings?.api_key_set ? settings.model : '请先配置'}</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="prompt-version" className="video-label">提示词版本</label>
+            <select id="prompt-version" value={version} onChange={event => setVersion(event.target.value === '1' ? 1 : 2)}>
+              <option value="2">V2 · 结构优化</option><option value="1">V1 · 经典</option>
+            </select>
+          </div>
+        </div>
         <div className="video-options">
           <details>
             <summary>补充要求{instructions && ' · 已填写'}</summary>
@@ -225,10 +294,10 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
               placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
           </details>
         </div>
-        {!source && <p className="asr-method">
-          优先使用公开字幕。{status && !status.asr_configured
+        {!source && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
+          优先使用公开字幕。{!personalAsr && !settings.system_configured
             ? '无字幕时需先在模型设置中配置语音转写。'
-            : status && <>无字幕时，音频将由{status.asr_host}（{status.asr_model}）自动转写并标注时间戳。</>}
+            : <>无字幕时由{asrHost}（{speechModel}）转写音频。</>}
         </p>}
       </fieldset>
 
@@ -240,21 +309,26 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </div>
         <button type="button" disabled={submitting} className="note-secondary" onClick={stop}>停止</button>
       </div> : <>
-        {(statusError || status && (!status.configured || exhausted)) && <div className="video-config">
-          <span>{statusError || (!status?.configured ? '尚未配置生成模型。' : cacheable ? '已达到调用上限，仍可尝试读取已有的系统缓存。' : '已达到账号的 AI 调用上限。')}
+        {(statusError || status && (!configured || exhausted)) && <div className="video-config">
+          <span>{statusError || (!configured ? '尚未配置生成模型。' : cacheable ? '已达到调用上限，仍可尝试读取已有的系统缓存。' : '已达到账号的 AI 调用上限。')}
             {!statusError && (!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
               : isAdmin ? <a href="/admin" target="_blank" rel="noopener">打开管理后台</a> : '请联系管理员。')}</span>
           <button type="button" className="text-button" onClick={() => setChecking((n) => n + 1)}>重新检查</button>
         </div>}
         <div className="video-submit">
           <div>
-            <p>{!source && '支持 B 站公开视频和分 P，最长 2 小时。'}原文随笔记保存。新生成计 1 次额度，长视频可能多次调用模型。</p>
-            {cacheable && <p>相同视频和笔记类型可直接复用系统缓存，不扣额度。填写补充要求后将单独生成。</p>}
-            {status?.configured && <p>{cacheable ? '未命中时使用' : '生成使用'}{status.personal ? status.provider_host : '百炼'}（{status.model}）。
-              <a href="/?page=models" target="_blank" rel="noopener">切换模型</a></p>}
+            {preview.pending ? <p role="status">正在检查当前方案的缓存…</p>
+              : hit ? <p className="cached-copy">已找到系统缓存 · {preview.data?.cache_model}。免费获取独立副本。</p>
+              : <p>{!url && '支持 B 站视频和分 P，最长 2 小时。'}{preview.data?.cache === 'source' && '已有原文，无需转写。'}
+                {freeOnly ? '仅尝试读取缓存，不扣额度。' : '新生成计 1 次额度，长视频可能多次调用模型。'}</p>}
+            <p>{!cacheable ? '本次单独生成，不共享缓存。' : preview.data?.cache === 'none' ? '当前方案暂无缓存。'
+              : !preview.data && !preview.pending && '同一分 P 和预设命中缓存时免费。'}
+              <a href="/?page=models" target="_blank" rel="noopener">模型设置 ↗</a></p>
           </div>
+          {hit && <button type="button" className="note-secondary force-generate" disabled={submitting || !canPay}
+            onClick={() => void generate(true)}>重新生成 · 1 次</button>}
           <button className="note-primary" type="submit" disabled={submitting || !canGenerate || !url.trim() || (!preset && !custom)}>
-            <Icon name="spark" size={19} />{submitting ? '正在提交…' : exhausted && cacheable ? '查找缓存' : '生成笔记'}
+            <Icon name="spark" size={19} />{submitting ? '正在提交…' : hit ? '免费使用缓存' : freeOnly ? '查找缓存' : '生成笔记'}
           </button>
         </div>
       </>}

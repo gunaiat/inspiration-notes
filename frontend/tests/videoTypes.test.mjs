@@ -8,6 +8,10 @@ test('the video picker and template library share stable, reusable generation pr
     ['detailed', '详细笔记'],
     ['brief', '精华速读'],
     ['tutorial', '实操指南'],
+    ['technical', '技术文档'],
+    ['interview', '面试笔记'],
+    ['meeting', '会议纪要'],
+    ['reading', '读书笔记'],
   ])
   for (const { id, name, description, prompt } of videoTypes) {
     assert.ok(videoIcons[id] && description.trim())
