@@ -1,9 +1,13 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput, type VideoSource } from './notesApi'
 import { confirmNoteDeletion, deleteSavedNote } from './library'
+import { appendAnswer, type ChatInput, type Turn } from './chatApi'
+import QuoteActions from './QuoteActions'
+import './noteChat.css'
 
 const NoteReader = lazy(() => import('./NoteReader'))
 const VideoReader = lazy(() => import('./VideoReader'))
+const NoteChat = lazy(() => import('./NoteChat'))
 
 interface Props {
   accountEmail: string
@@ -26,9 +30,31 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const [source, setSource] = useState<VideoSource | null>()
   const [sourceError, setSourceError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [chat, setChat] = useState<{ open: boolean; suggestion?: ChatInput }>()
+  const [answering, setAnswering] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
   const noteId = saved?.id
   const model = saved ? saved.model : initial.model
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
+  const blocked = busy || answering
+
+  function hideChat() {
+    setChat({ open: false })
+    toggle.current?.focus()
+  }
+
+  async function addAnswer(turn: Turn) {
+    if (!saved || dirty || blocked) throw new Error('请先保存当前修改，再添加回答。')
+    const content = appendAnswer(saved.content, turn)
+    if (content === saved.content) return
+    setBusy(true)
+    try {
+      const note = await notesApi.update(accountEmail, saved.id, { title: saved.title, content }, saved.updated_at)
+      setSaved(note)
+      setDraft({ title: note.title, content: note.content })
+      onSaved(note)
+    } finally { setBusy(false) }
+  }
 
   useEffect(() => {
     if (!noteId) return
@@ -52,24 +78,26 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   }, [reading])
 
   useEffect(() => {
-    onBlockChange(dirty, busy)
+    onBlockChange(dirty, blocked)
     return () => onBlockChange(false, false)
-  }, [dirty, busy, onBlockChange])
+  }, [dirty, blocked, onBlockChange])
 
   useEffect(() => {
-    if (!dirty && !busy) return
+    if (!dirty && !blocked) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty, busy])
+  }, [dirty, blocked])
 
   function close() {
-    if (!busy && (!dirty || window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) onClose()
+    if (!blocked && (!dirty || window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) onClose()
   }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) close()
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (chat?.open) hideChat()
+      else close()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -118,21 +146,31 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'}>
     <header className="note-toolbar">
-      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={busy} aria-label="返回我的笔记">
+      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={blocked} aria-label="返回我的笔记">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M21 12H3m7-7-7 7 7 7" /></svg>
         <span>我的笔记</span>
       </button>
       <span role="status">{busy ? '处理中…' : dirty ? '未保存' : saved ? '已保存' : '新笔记'}</span>
       <div className="note-tools">
+        {reading && saved && <button type="button" ref={toggle} aria-expanded={!!chat?.open}
+          className="note-secondary chat-toggle" disabled={dirty} title={dirty ? '请先保存修改，再使用 AI 问答' : '针对已保存的笔记提问'}
+          onClick={() => setChat({ open: !chat?.open })}>
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinejoin="round" aria-hidden="true">
+            <path d="M17 2l1.5 4.5L23 8l-4.5 1.5L17 14l-1.5-4.5L11 8l4.5-1.5L17 2Z"/><path d="M10 4H6a3 3 0 0 0-3 3v14l5-3h9a3 3 0 0 0 3-3"/>
+          </svg>
+          {answering && !chat?.open ? '回答中…' : 'AI 问答'}
+        </button>}
         <button className="note-secondary" onClick={exportMarkdown} disabled={busy}>导出<span> Markdown</span></button>
         {!reading && <button className="note-secondary" disabled={busy} onClick={() => setReading(true)}>预览</button>}
-        {reading ? <button className="note-primary" onClick={() => setReading(false)}>编辑笔记</button>
+        {reading ? <button className="note-primary" disabled={blocked} onClick={() => { setChat(undefined); setReading(false) }}>编辑笔记</button>
           : <button className="note-primary" disabled={busy} onClick={save}>保存笔记</button>}
       </div>
     </header>
+    <div className="note-content-area">
+    <div className="reading-surface">
     {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
       <VideoReader id={noteId} title={draft.title} content={draft.content} source={source} account={accountEmail} onSource={setSource}
-        model={model}
+        model={model} blocked={blocked}
         onGenerate={() => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
           onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)
@@ -156,5 +194,12 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
         </section>}
       </div>
     </div>}
+    </div>
+    {reading && saved && !dirty && !blocked && <QuoteActions onSelect={suggestion => setChat({ open: true, suggestion })} />}
+    {reading && saved && chat && <Suspense fallback={<p className="notes-empty" role="status">加载问答…</p>}>
+      <NoteChat account={accountEmail} note={saved} source={source} open={chat.open} suggestion={chat.suggestion}
+        onHide={hideChat} onPending={setAnswering} onAdd={addAnswer} saving={busy} />
+    </Suspense>}
+    </div>
   </section>
 }

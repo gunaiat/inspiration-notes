@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import re
 import sqlite3
 from time import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
@@ -34,6 +34,10 @@ class VideoInput(BaseModel):
     template_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     template: str = Field(min_length=1, max_length=20_000, repr=False)
     instructions: str = Field(default="", max_length=2_000, repr=False)
+    model_mode: user_models.VideoMode = "default"
+    cache_mode: Literal["auto", "only", "refresh"] = "auto"
+    detail: Literal["standard", "concise", "deep"] = "standard"
+    prompt_version: Literal[1, 2] = 1
     allow_asr: bool = True
     precise_asr: bool = True
     # Accept old clients and encrypted checkpoints. Never fetch the video stream.
@@ -56,6 +60,13 @@ class _Request(BaseModel):
     personal_asr: bool = False
 
 
+def preset_for(p: VideoInput, config: user_models.ModelConfig, recognizer: user_models.ModelConfig) -> str | None:
+    if (config.base_url or recognizer.personal_asr or p.source_note_id or p.instructions
+            or not p.allow_asr or not p.precise_asr):
+        return None
+    return video_cache.preset_key(p.template_id, p.note_type, p.template, p.detail, p.prompt_version)
+
+
 @dataclass(repr=False)
 class _Work:
     payload: VideoInput
@@ -68,11 +79,7 @@ class _Work:
 
     @property
     def preset(self) -> str | None:
-        p = self.payload
-        if (self.config.base_url or self.recognizer.personal_asr or p.source_note_id or p.instructions
-                or not p.allow_asr or not p.precise_asr):
-            return None
-        return video_cache.preset_key(p.template_id, p.note_type, p.template)
+        return preset_for(self.payload, self.config, self.recognizer)
 
 
 def _recover() -> None:
@@ -124,10 +131,14 @@ def _check_limit(owner: str) -> None:
 
 def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task, _Work]:
     # Freeze the destination when the user submits. Keep credentials out of the persisted task.
-    config = user_models.configuration(owner, expected_version=version)
-    if not config.api_key:
+    config, recognizer = user_models.video_configuration(owner, payload.model_mode, expected_version=version)
+    if not config.api_key and payload.cache_mode != "only":
         raise HTTPException(503, "请先在模型设置中配置生成模型。")
-    recognizer = user_models.asr_configuration(owner, expected_version=version)
+    if payload.cache_mode == "only":
+        preset = preset_for(payload, config, recognizer)
+        snapshot = video_cache.lookup(payload.url, preset) if preset else None
+        if not snapshot or not snapshot.markdown or not snapshot.model:
+            raise HTTPException(409, "Cache unavailable")
     source = None
     if payload.source_note_id:
         source = note_sources.get(owner, payload.source_note_id)
@@ -136,7 +147,7 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
             raise HTTPException(409, "Source unavailable")
     work = _Work(payload, config, source, recognizer)
     # A complete cache hit is available even when the account has no paid calls left.
-    if not work.preset:
+    if not work.preset or payload.cache_mode == "refresh":
         _check_limit(owner)
     task = tasks.Task(
         id=str(uuid4()), url=payload.url, status="resolving", created_at=timestamps.now(),
@@ -192,8 +203,7 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
             request.payload.url = bilibili.validate_url(row["url"])
         except (ValueError, KeyError):
             raise HTTPException(409, "Source unavailable") from None
-        config = user_models.configuration(owner)
-        recognizer = user_models.asr_configuration(owner, expected_version=config.version)
+        config, recognizer = user_models.video_configuration(owner, request.payload.model_mode)
         if final is None:
             if (config.model, config.base_url) != (request.model, request.base_url):
                 raise HTTPException(409, "Model changed")
@@ -206,7 +216,7 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
             recognizer.model, recognizer.base_url, recognizer.personal_asr,
         ):
             raise HTTPException(409, "Model changed")
-        if not row["charged"]:
+        if not row["charged"] and request.payload.cache_mode != "only":
             _check_limit(owner)
         db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务', model=? WHERE id=?", (request.model, task_id))
         checkpoints.tick(db, task_id, running=True)
@@ -259,7 +269,7 @@ def _save(
         saved = notes.insert_note(db, note, owner, model=model)
         video = bilibili.Video(source.title, source.url, source.duration)
         note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
-                          precise=source.precise)
+                          precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version)
         if preset := work.preset:
             if not cached_model:
                 video_cache.publish(db, source, preset, model, markdown)
@@ -275,10 +285,12 @@ def _save(
 async def _process(owner: str, task_id: str, work: _Work) -> None:
     preset = work.preset
     if not preset or work.source or work.asr:
+        if work.payload.cache_mode == "only":
+            raise bilibili.VideoError("系统缓存已不可用，未扣除额度。请重新检查。")
         return await _generate(owner, task_id, work)
 
     async def restore(snapshot: video_cache.Snapshot | None) -> bool:
-        if not snapshot or not snapshot.markdown or not snapshot.model:
+        if work.payload.cache_mode == "refresh" or not snapshot or not snapshot.markdown or not snapshot.model:
             return False
         source = snapshot.source
         video = bilibili.Video(source.title, source.url, source.duration)
@@ -290,6 +302,8 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
     previous = await run_in_threadpool(video_cache.lookup, work.payload.url, preset)
     if await restore(previous):
         return
+    if work.payload.cache_mode == "only":
+        raise bilibili.VideoError("系统缓存已不可用，未扣除额度。请重新检查。")
     resolved = None
     if previous:
         canonical = previous.source.url
@@ -370,9 +384,11 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
         if not charged:
             await run_in_threadpool(checkpoints.charge, owner, task_id)
         markdown = await long_notes.generate(
-            text, config=config, template=payload.template, instructions=payload.instructions,
+            text, config=config, template=payload.template, instructions=long_notes.writing_instructions(
+                payload.instructions, payload.detail, payload.prompt_version, brief=payload.template_id == "brief",
+            ),
             note_type=payload.note_type, brief=payload.template_id == "brief", progress=generating, record_usage=collect,
-            completed=work.chapters, on_chapter=chapter,
+            completed=work.chapters, on_chapter=chapter, concise=payload.detail == "concise",
         )
         await run_in_threadpool(checkpoints.store, owner, task_id, "final", markdown)
     await run_in_threadpool(_save, owner, task_id, source, markdown, work)

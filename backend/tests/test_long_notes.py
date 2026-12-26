@@ -161,3 +161,23 @@ def test_cancellation_between_sections_stops_before_another_call(run_note):
         run_note([("# 主题\n正文", USAGE)], progress=report)
     bailian.stream.assert_called_once()
     run_note.usage.assert_awaited_once_with(USAGE)
+
+
+def test_deduplication_keeps_different_numbers_nested_sections_and_code():
+    repeated = "同一段比较描述中使用了足够长的文本来表达完整的意思，原有比例为 30%。"
+    different = repeated.replace("30%", "35%")
+    second = f"## 第二章\n\n### 回顾\n\n{repeated}\n\n### 新增\n\n#### 数据\n\n{different}"
+    first = f"## 第一章\n\n{repeated}"
+    code = f"## 示例\n\n~~~\n\n{repeated}\n\n~~~"
+    assert long_notes._distinct_chapters([first, first, second, code]) == [
+        first, f"## 第二章\n\n### 新增\n\n#### 数据\n\n{different}", code,
+    ]
+
+
+def test_versioned_depth_instructions_keep_user_requirements_and_brief_limit():
+    rules = long_notes.writing_instructions
+    assert rules("原文", "standard", 1, brief=False) == "原文"
+    assert "反例" in rules("", "deep", 2, brief=False)
+    assert "100 字" in rules("", "concise", 2, brief=True)
+    assert "200 字" in rules("", "deep", 2, brief=True)
+    assert rules("私人要求", "standard", 2, brief=False).endswith("私人要求")

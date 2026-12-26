@@ -1,7 +1,7 @@
 """Resolve one public Bilibili video part to timed captions or an AAC audio stream."""
 
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 import json
 import re
@@ -30,6 +30,10 @@ class VideoError(Exception):
     """Safe to show in the UI. Never include upstream errors or signed URLs."""
 
 
+class ConnectionFailure(VideoError):
+    """Only connectivity failures allow a preview from local history."""
+
+
 class _Unavailable(VideoError):
     """A resource may be unavailable to guests while the audio is public."""
 
@@ -41,6 +45,24 @@ class Video:
     duration: int
     transcript: str = field(default="", repr=False)
     audio_url: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
+class Part:
+    part: int
+    title: str
+    duration: int
+    url: str
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """Only displayable video fields. Do not retain the raw upstream response."""
+    title: str
+    author: str
+    cover: str
+    parts: tuple[Part, ...]
+    av_url: str = ""
 
 
 def validate_url(url: str) -> str:
@@ -233,8 +255,6 @@ async def resolve_part(client: httpx.AsyncBaseTransport, url: str) -> tuple[dict
     cid, duration = page.get("cid"), page.get("duration")
     if type(cid) is not int or cid <= 0 or type(duration) is not int or duration <= 0:
         raise VideoError(_INVALID)
-    if duration > 7200:
-        raise VideoError("该视频分 P 超过 2 小时，请选择较短的分 P 或分段导入字幕。")
     title = " ".join(video["title"].split()) or bvid
     if len(pages) > 1:
         title = f"{title} · P{part} {' '.join(page.get('part', '').split())}".rstrip()
@@ -245,6 +265,9 @@ async def resolve_part(client: httpx.AsyncBaseTransport, url: str) -> tuple[dict
 
 async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
     video, cid, duration, title, canonical = await resolve_part(client, url)
+    # Previews still list long parts so the user can choose a shorter one.
+    if duration > 7200:
+        raise VideoError("该视频分 P 超过 2 小时，请选择较短的分 P 或分段导入字幕。")
     transcript = await _captions(client, video, cid, duration)
     if transcript:
         return Video(title, canonical, duration, transcript=transcript)
@@ -252,17 +275,61 @@ async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
     return Video(title, canonical, duration, audio_url=_audio_url(playback, duration))
 
 
+@asynccontextmanager
+async def _transport(timeout: int):
+    try:
+        async with asyncio.timeout(timeout), httpx.AsyncHTTPTransport(trust_env=False) as client:
+            yield client
+    except (httpx.TimeoutException, TimeoutError):
+        raise ConnectionFailure("连接 B 站超时，请稍后重试。") from None
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise ConnectionFailure("未能连接 B 站，请检查网络后重试。") from None
+    except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
+        raise VideoError(_INVALID) from None
+
+
 async def resolve(url: str) -> Video:
     try:
         clean = validate_url(url)
     except ValueError as exc:
         raise VideoError(str(exc)) from None
-    try:
-        async with asyncio.timeout(40), httpx.AsyncHTTPTransport(trust_env=False) as client:
-            return await _resolve(client, clean)
-    except (httpx.TimeoutException, TimeoutError):
-        raise VideoError("连接 B 站超时，请稍后重试。") from None
-    except (httpx.HTTPError, httpx.InvalidURL):
-        raise VideoError("未能连接 B 站，请检查网络后重试。") from None
-    except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
-        raise VideoError(_INVALID) from None
+    async with _transport(40) as client:
+        return await _resolve(client, clean)
+
+
+def _cover(value: object) -> str:
+    # Return a direct image on the public cover CDN only, dropping query tokens and transformations.
+    if not isinstance(value, str) or _UNSAFE.search(value):
+        return ""
+    image = value.partition("?")[0].partition("@")[0]
+    match = re.fullmatch(r"(?:https?:)?//(i[0-9]\.hdslb\.com/bfs/[a-zA-Z0-9_/-]+\.(?:jpe?g|png|webp|avif))", image)
+    return "https://" + match[1] if match else ""
+
+
+def _label(value: object) -> str:
+    text = " ".join(value.split())[:300] if isinstance(value, str) else ""
+    text.encode("utf-8")
+    return text
+
+
+async def metadata(url: str) -> tuple[Metadata, int]:
+    """Fetch only the public view endpoint and an optional short link redirect."""
+    async with _transport(8) as client:
+        data, _, _, _, canonical = await resolve_part(client, validate_url(url))
+        base, _, query = canonical.partition("?")
+        selected = int(query.removeprefix("p=")) if query else 1
+        title = _label(data["title"]) or data["bvid"]
+        author = _label((data.get("owner") or {}).get("name"))
+        parts = {}
+        for i, page in enumerate(data.get("pages") or [data], 1):
+            number, duration, cid = page.get("page", i), page.get("duration"), page.get("cid")
+            if (type(number) is not int or not 1 <= number <= 999999 or number in parts
+                    or type(duration) is not int or duration <= 0 or type(cid) is not int or cid <= 0):
+                continue
+            link = base if number == 1 else f"{base}?p={number}"
+            parts[number] = Part(number, _label(page.get("part")) or title, duration, link)
+        if selected not in parts:
+            raise VideoError(_INVALID)
+        aid = str(data.get("aid"))
+        av = f"{_VIDEO}av{aid}/" if re.fullmatch(r"[1-9][0-9]{0,19}", aid) else ""
+        return Metadata(title, author, _cover(data.get("pic")), tuple(parts.values()), av), selected
