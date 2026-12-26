@@ -12,7 +12,7 @@ interface BodyProps {
   source?: string
 }
 
-const NoteBody = memo(function NoteBody({ content, source }: BodyProps) {
+export const NoteBody = memo(function NoteBody({ content, source }: BodyProps) {
   return <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
     img: ({ alt }) => <span>{alt}</span>,
     a: ({ href, children }) => {

@@ -20,6 +20,8 @@ export interface VideoSource {
   duration: number
   kind: 'captions' | 'asr' | 'legacy'
   template_id: string
+  detail?: 'concise' | 'standard' | 'deep' | null
+  prompt_version?: number | null
   version: number
   precise: boolean
 }
