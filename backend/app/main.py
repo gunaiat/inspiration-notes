@@ -5,23 +5,29 @@ from fastapi import FastAPI
 from app.admin import router as admin_router
 from app.ai import router as ai_router
 from app.auth import router as auth_router
+from app.knowledge import router as knowledge_router
 from app.note_chat import router as chat_router
 from app.note_sources import router as sources_router
 from app.notes import router as notes_router
+from app.organization import router as organization_router
 from app.settings import router as settings_router
 from app.tasks import router as tasks_router
 from app.templates import router as templates_router
 from app.user_models import router as user_models_router
+from app.video_batches import router as batches_router
 from app.video_jobs import lifespan, router as video_router
 from app.video_preview import router as preview_router
 
 app = FastAPI(title="灵感笔记 API", version="0.1.0", lifespan=lifespan)
 app.include_router(video_router)
+app.include_router(batches_router)
 app.include_router(preview_router)
 app.include_router(chat_router)
 app.include_router(admin_router)
 app.include_router(ai_router)
 app.include_router(auth_router)
+app.include_router(knowledge_router)
+app.include_router(organization_router)
 app.include_router(notes_router)
 app.include_router(sources_router)
 app.include_router(settings_router)
