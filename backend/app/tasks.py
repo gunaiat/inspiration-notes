@@ -73,7 +73,7 @@ _SELECT = f"""
     SELECT id, url, status, created_at, title, model, note_type, template_id, note_id, message,
            elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete
     FROM tasks LEFT JOIN video_progress ON id = task_id
-    WHERE NOT ({_DELETED_NOTE})
+    WHERE status != 'queued' AND NOT ({_DELETED_NOTE})
 """
 ACTIVE = ("resolving", "transcribing", "generating")
 
@@ -108,6 +108,15 @@ def _connect() -> sqlite3.Connection:
             )"""
         )
         connection.execute("CREATE INDEX IF NOT EXISTS tasks_owner_created ON tasks(owner_id, created_at DESC, id DESC)")
+        # Waiting jobs have encrypted checkpoints but only appear in the batch UI until claimed.
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS video_batch_items (
+                task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                batch_id TEXT NOT NULL, position INTEGER NOT NULL, folder_id TEXT,
+                paused INTEGER NOT NULL DEFAULT 0, cache_only INTEGER NOT NULL,
+                UNIQUE(batch_id, position)
+            )"""
+        )
         # Keep old bookmarks and jobs without checkpoints readable with their original fields.
         connection.execute(
             """CREATE TABLE IF NOT EXISTS video_progress (
@@ -194,7 +203,7 @@ def delete_task(task_id: str, owner_id: str = Depends(require_user)) -> Response
     with closing(_connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("SELECT status FROM tasks WHERE id=? AND owner_id=?", (task_id, owner_id)).fetchone()
-        if row and row["status"] in ACTIVE:
+        if row and row["status"] in (*ACTIVE, "queued"):
             raise HTTPException(status_code=409, detail="请先停止正在处理的任务。")
         cursor = connection.execute("DELETE FROM tasks WHERE id = ? AND owner_id = ?", (task_id, owner_id))
         if cursor.rowcount == 0:

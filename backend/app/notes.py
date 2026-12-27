@@ -152,14 +152,18 @@ def update_note(note_id: str, payload: NoteUpdate, owner_id: str = Depends(requi
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_note(note_id: str, expected_updated_at: str = Query(min_length=1, max_length=64), owner_id: str = Depends(require_user)) -> Response:
     with closing(_connect()) as connection, connection:
-        cursor = connection.execute(
-            "DELETE FROM notes WHERE id = ? AND owner_id = ? AND updated_at = ?", (note_id, owner_id, expected_updated_at)
-        )
-        if cursor.rowcount == 0:
-            _get_note(connection, note_id, owner_id)
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
-        if (any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)"))
-                and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone()):
-            # The matching task, its progress and the note must disappear in one transaction.
-            connection.execute("DELETE FROM tasks WHERE note_id=? AND owner_id=?", (note_id, owner_id))
+        delete_saved(connection, owner_id, note_id, expected_updated_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def delete_saved(connection: sqlite3.Connection, owner_id: str, note_id: str, expected_updated_at: str) -> None:
+    """Delete the note and its job inside the caller's transaction, including bulk operations."""
+    cursor = connection.execute(
+        "DELETE FROM notes WHERE id = ? AND owner_id = ? AND updated_at = ?", (note_id, owner_id, expected_updated_at)
+    )
+    if cursor.rowcount == 0:
+        _get_note(connection, note_id, owner_id)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
+    if (any(row["name"] == "note_id" for row in connection.execute("PRAGMA table_info(tasks)"))
+            and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone()):
+        connection.execute("DELETE FROM tasks WHERE note_id=? AND owner_id=?", (note_id, owner_id))

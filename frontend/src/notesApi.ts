@@ -62,6 +62,7 @@ const json = (method: string, input: object): RequestInit => ({
 })
 
 export const notesApi = {
+  get: (account: string, id: string, signal?: AbortSignal) => request<Note>(account, '/api/notes/' + encodeURIComponent(id), { signal, cache: 'no-store' }),
   correct: (account: string, id: string, version: number, index: number, text: string) =>
     request<VideoSource>(account, '/api/notes/' + encodeURIComponent(id) + '/source',
       json('PATCH', { expected_version: version, index, text })),

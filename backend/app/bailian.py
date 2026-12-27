@@ -198,7 +198,14 @@ selection 是用户选中的文字，history 是此前的对话节选，用于�
 
 
 def stream_chat(*, api_key: str, model: str, base_url: str | None, context: dict) -> AsyncGenerator[dict, None]:
-    return _completion(api_key, model, base_url, _CHAT_PROMPT, context, 4096)
+    prompt = _CHAT_PROMPT
+    if context.get("library"):
+        prompt += (
+            "\n这是跨笔记问答。每个 passage 的 title 标明所属笔记。按问题综合多篇材料，"
+            "对比时说明各观点的依据和适用条件，出现分歧时分别引用对应出处。"
+            "你收到的是检索节选，不能推断所有笔记的完整内容、精确频次或完整排名。"
+        )
+    return _completion(api_key, model, base_url, prompt, context, 4096)
 
 
 async def _completion(

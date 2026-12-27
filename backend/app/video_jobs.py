@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, speech, tasks, timestamps, user_models
-from app import video_cache, video_checkpoints as checkpoints
+from app import organization, video_cache, video_checkpoints as checkpoints
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
@@ -76,6 +76,7 @@ class _Work:
     asr: dict[int, str] = field(default_factory=dict)
     chapters: dict[int, str] = field(default_factory=dict)
     final: str | None = None
+    charged: bool = False
 
     @property
     def preset(self) -> str | None:
@@ -87,6 +88,10 @@ def _recover() -> None:
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         tasks.purge_deleted_notes(db)
+        db.execute(
+            """UPDATE video_batch_items SET paused=1 WHERE paused=0 AND task_id IN
+               (SELECT id FROM tasks WHERE status='queued')"""
+        )
         # Drop the last unfinished interval rather than counting downtime. Explicit confirmation
         # is still required to submit another request, including after a hard shutdown.
         db.execute(
@@ -106,21 +111,28 @@ def _recover() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    from app import video_batches
+
     await run_in_threadpool(_recover)
     try:
         yield
     finally:
+        await video_batches.stop_workers()
         pending = list(_jobs.values())
         for job in pending:
             job.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
 
-def _ensure_idle(db: sqlite3.Connection, owner: str) -> None:
+def _ensure_idle(db: sqlite3.Connection, owner: str, *, claiming: bool = False) -> None:
     if db.execute(
         "SELECT 1 FROM tasks WHERE owner_id=? AND status IN (?,?,?)", (owner, *tasks.ACTIVE)
     ).fetchone():
         raise HTTPException(409, "已有视频正在处理，请在「我的笔记」中查看。")
+    if not claiming and db.execute(
+        "SELECT 1 FROM tasks WHERE owner_id=? AND status='queued'", (owner,)
+    ).fetchone():
+        raise HTTPException(409, "请先完成或取消批量生成队列。")
 
 
 def _check_limit(owner: str) -> None:
@@ -173,7 +185,7 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
     return task, work
 
 
-def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
+def _resume(owner: str, task_id: str, batch: str | None = None) -> tuple[tasks.Task, _Work]:
     with closing(tasks._connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
@@ -183,9 +195,13 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
         ).fetchone()
         if row is None:
             raise HTTPException(404, "Task not found")
-        if row["status"] not in ("failed", "cancelled") or task_id in _jobs:
+        if batch and (row["status"] != "queued" or not db.execute(
+            "SELECT 1 FROM video_batch_items WHERE task_id=? AND batch_id=? AND paused=0", (task_id, batch)
+        ).fetchone()):
+            raise HTTPException(409, "Queue changed")
+        if (not batch and row["status"] not in ("failed", "cancelled")) or task_id in _jobs:
             raise HTTPException(409, "Task unavailable")
-        _ensure_idle(db, owner)
+        _ensure_idle(db, owner, claiming=bool(batch))
         parts = checkpoints.read(db, owner, task_id)
         try:
             request = _Request.model_validate_json(parts["request"][0])
@@ -207,7 +223,7 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
         if final is None:
             if (config.model, config.base_url) != (request.model, request.base_url):
                 raise HTTPException(409, "Model changed")
-            if not config.api_key:
+            if not config.api_key and request.payload.cache_mode != "only":
                 raise HTTPException(503, "请先在模型设置中配置生成模型。")
         else:
             # This draft was already written by the original model. No new call is needed.
@@ -216,12 +232,13 @@ def _resume(owner: str, task_id: str) -> tuple[tasks.Task, _Work]:
             recognizer.model, recognizer.base_url, recognizer.personal_asr,
         ):
             raise HTTPException(409, "Model changed")
-        if not row["charged"] and request.payload.cache_mode != "only":
+        if not row["charged"] and request.payload.cache_mode != "only" and not batch:
             _check_limit(owner)
-        db.execute("UPDATE tasks SET status='resolving', message='正在恢复任务', model=? WHERE id=?", (request.model, task_id))
+        db.execute("UPDATE tasks SET status='resolving', message=?, model=? WHERE id=?",
+                   ("正在开始队列任务" if batch else "正在恢复任务", request.model, task_id))
         checkpoints.tick(db, task_id, running=True)
     return tasks.get_task(task_id, owner), _Work(
-        request.payload, config, source, recognizer, parts.get("asr", {}), parts.get("chapter", {}), final,
+        request.payload, config, source, recognizer, parts.get("asr", {}), parts.get("chapter", {}), final, bool(row["charged"]),
     )
 
 
@@ -267,6 +284,9 @@ def _save(
             raise HTTPException(401, "账号已停用。")
         model = cached_model or work.config.model
         saved = notes.insert_note(db, note, owner, model=model)
+        destination = db.execute("SELECT folder_id FROM video_batch_items WHERE task_id=?", (task_id,)).fetchone()
+        if destination and destination[0] and organization.folder_exists(db, owner, destination[0]):
+            organization.assign_folder(db, owner, saved.id, destination[0])
         video = bilibili.Video(source.title, source.url, source.duration)
         note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
                           precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version)
@@ -316,7 +336,8 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
             return
         if cached:
             work.source = cached.source.model_copy(update={"template_id": work.payload.template_id})
-        await run_in_threadpool(_check_limit, owner)
+        if not work.charged:
+            await run_in_threadpool(_check_limit, owner)
         await _generate(owner, task_id, work, resolved)
 
 
@@ -400,7 +421,9 @@ async def _run(owner: str, task_id: str, work: _Work) -> None:
             await _process(owner, task_id, work)
         return
     except asyncio.CancelledError:
-        await run_in_threadpool(_update, owner, task_id, "cancelled", "任务已停止")
+        # The cancel endpoint marks a task cancelled before stopping its worker.
+        # Only an interrupted, still-active worker needs to be eligible for retry.
+        await run_in_threadpool(_update, owner, task_id, "failed", "服务中断，可从断点继续。")
         raise
     except (bilibili.VideoError, speech.SpeechError, bailian.GenerationError) as exc:
         message = str(exc)
