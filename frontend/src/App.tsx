@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import ModelSettings from './ModelSettings'
 import NotesPage from './NotesPage'
+import NoteWorkspace from './NoteWorkspace'
+import type { Scope } from './knowledgeApi'
 import VideoWorkspace from './VideoWorkspace'
 import TemplatesPage from './TemplatesPage'
 import TranscriptImport from './TranscriptImport'
@@ -11,12 +13,15 @@ import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
 
-type Page = 'overview' | 'notes' | 'templates' | 'models'
-type IconName = 'spark' | 'grid' | 'note' | 'template' | 'sliders'
+const KnowledgePage = lazy(() => import('./KnowledgePage'))
+
+type Page = 'overview' | 'notes' | 'knowledge' | 'templates' | 'models'
+type IconName = 'spark' | 'grid' | 'note' | 'knowledge' | 'template' | 'sliders'
 
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'overview', label: '工作台', icon: 'grid' },
   { id: 'notes', label: '我的笔记', icon: 'note' },
+  { id: 'knowledge', label: '知识库', icon: 'knowledge' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
   { id: 'models', label: '模型设置', icon: 'sliders' },
 ]
@@ -26,6 +31,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     spark: <><path d="M12 2.5 13.9 8l5.6 1.9-5.6 1.9-1.9 5.6-1.9-5.6-5.6-1.9L10.1 8 12 2.5Z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></>,
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
     note: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
+    knowledge: <><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1Zm9 1v14M6 9l3 .6M6 13l3 .6m6-4 3-.6m-3 4.6 3-.6"/></>,
     sliders: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
     template: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M12.5 8H17M12.5 12H17" /></>,
   }
@@ -34,6 +40,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 
 interface View {
   page: Page
+  scope?: Scope
   opened?: Note | NoteInput
   noteId?: string
   history?: boolean
@@ -43,12 +50,13 @@ interface View {
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, opened, noteId, history, videoUrl, templateId, sourceNoteId }, setView] = useState<View>(() => ({
-    page: new URLSearchParams(window.location.search).get('page') === 'models' ? 'models' : 'overview',
-  }))
+  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId }, setView] = useState<View>(() => {
+    const requested = new URLSearchParams(window.location.search).get('page')
+    return { page: navigation.find(item => item.id === requested)?.id ?? 'overview' }
+  })
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
   const setOpened = useCallback((note?: Note | NoteInput) => {
-    setView((view) => view.page === 'notes' ? { ...view, opened: note, noteId: undefined } : view)
+    setView((view) => view.page === 'notes' || view.page === 'knowledge' ? { ...view, opened: note, noteId: undefined } : view)
   }, [])
   const startVideo = (url: string, type?: string, source?: string) =>
     setView({ page: 'overview', videoUrl: url, templateId: type, sourceNoteId: source })
@@ -79,7 +87,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       setLogoutError(error instanceof Error ? error.message : '退出失败，请重试。')
     } finally { setLoggingOut(false) }
   }
-  return <div className={opened ? 'app-shell note-open' : 'app-shell'}>
+  return <div className={opened ? 'app-shell note-open' : page === 'knowledge' ? 'app-shell kb-open' : 'app-shell'}>
     <aside className="sidebar" inert={loggingOut}>
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
@@ -102,10 +110,18 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
           onOpen={openNote} onHistory={() => setView({ page: 'notes', history: true })} onImport={() => setImportSource({})}
           onTemplates={(url, source) => setView({ page: 'templates', videoUrl: url, sourceNoteId: source })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
+          onAsk={next => setView({ page: 'knowledge', scope: next })}
           opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
+        {page === 'knowledge' && <Suspense fallback={<p role="status">正在打开知识库…</p>}>
+          <KnowledgePage account={session.email} initialScope={scope} hidden={!!opened}
+            onBlockChange={onBlockChange} onOpen={setOpened} onLibrary={() => navigate('notes')} />
+          {opened && <NoteWorkspace accountEmail={session.email} initial={opened} backLabel="知识库"
+            onBlockChange={onBlockChange} onClose={() => setOpened()} onDeleted={() => setOpened()}
+            onSaved={setOpened} onGenerate={startVideo} />}
+        </Suspense>}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id, sourceNoteId)} />}
-        {!opened && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
+        {!opened && page !== 'knowledge' && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
       </div>
     </main>
     {importSource && <TranscriptImport

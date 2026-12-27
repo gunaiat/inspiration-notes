@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { BatchPlanner, BatchQueue } from './VideoBatches'
+import { pending, type Batch } from './batchApi'
 import { aiApi, type AiStatus } from './aiApi'
 import { confirmResume, generationLink, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task, type GenerateTaskInput } from './tasksApi'
 import { modelApi, bailianAsrModel, type ModelConfig } from './modelApi'
@@ -39,6 +41,9 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
 
 export default function VideoWorkspace({ account, isAdmin, initialUrl, initialType, initialSource, onOpen, onImport, onHistory, onTemplates }: Props) {
   const [url, setUrl] = useState(initialUrl ?? '')
+  const [multiple, setMultiple] = useState(false)
+  const [batch, setBatch] = useState<Batch | null>(null)
+  const queueActive = pending(batch)
   const [reuse, setReuse] = useState(initialSource)
   const source = url === initialUrl ? reuse : undefined
   const [selection, setSelection] = useState(initialType ?? 'course')
@@ -61,7 +66,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const submitted = useRef('')
   const input = useRef<HTMLInputElement>(null)
   const active = tasks.find(isRunning)
-  const busy = !!active || submitting
+  const busy = !!active || submitting || queueActive
   const preset = videoTypes.find((type) => type.id === selection)
   const custom = templates.find((item) => item.id === selection)
   const exhausted = status?.call_limit != null && status.calls >= status.call_limit
@@ -77,7 +82,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     template: preset?.prompt ?? custom?.content ?? '', instructions, source_note_id: source,
     detail: depth, prompt_version: version, model_mode: personal ? 'personal' : 'system',
   }
-  const preview = usePreview(account, status?.model_version, payload, checking)
+  const preview = usePreview(account, multiple || queueActive ? undefined : status?.model_version, payload, checking)
   const cacheable = !source && !!preset && !instructions.trim() && !personal
   const hit = cacheable && preview.data?.cache === 'full'
   const overlong = (preview.data?.duration ?? 0) > 7200
@@ -208,12 +213,83 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     }
   }
 
+  const onQueueRefresh = useCallback(() => {
+    setChecking(n => n + 1)
+    setRefresh(n => n + 1)
+  }, [])
+  const fields = <>
+    <div className="video-type-header"><span id="video-type-label" className="video-label">笔记类型</span>
+      <button className="text-button" type="button" onClick={() => onTemplates(url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
+    </div>
+    <div className="video-types" role="radiogroup" aria-labelledby="video-type-label">
+      {(expanded ? videoTypes : compact).map((type) => <label key={type.id} className="video-type" data-type={type.id}>
+        <input type="radio" name="type" value={type.id} checked={selection === type.id}
+          onChange={() => { setSelection(type.id); setError('') }} />
+        <div><span><Icon name={type.id} size={20} /></span>{selection === type.id && <i><Icon name="check" size={13} /></i>}</div>
+        <strong>{type.name}</strong><small>{type.description}</small>
+      </label>)}
+    </div>
+    <div className="preset-more">
+      <button type="button" className="text-button" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{expanded ? '收起更多类型' : '＋ ' + hiddenTypes.map(type => type.name).join('、')}</button>
+    </div>
+    {templates.length > 0 && <label className="video-custom">我的模板
+      <select value={custom?.id ?? ''} onChange={(event) => { setSelection(event.target.value || 'course'); setError('') }}>
+        <option value="">使用上方预设</option>
+        {templateOptions(templates).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select>
+    </label>}
+    {templateError && <p className="auth-error">自定义模板加载失败，仍可使用预设。{templateError}</p>}
+    {!preset && !custom && <p className="auth-notice">请确认所选自定义模板仍然可用，或选择上方预设。</p>}
+    <div className="video-settings">
+      <div>
+        <span className="video-label" id="detail-label">详细程度</span>
+        <div className="note-depth" role="group" aria-labelledby="detail-label">
+          {(Object.keys(detailNames) as (keyof typeof detailNames)[]).map(key => <button key={key} type="button"
+            aria-pressed={depth === key} onClick={() => setDepth(key)}>{detailNames[key]}</button>)}
+        </div>
+      </div>
+      <div>
+        <label htmlFor="video-model" className="video-label">本次生成模型</label>
+        <select id="video-model" value={personal ? 'personal' : 'system'} disabled={!settings}
+          onChange={event => { setChoice(event.target.value as 'system' | 'personal'); setError('') }}>
+          <option value="system">系统 · {settings?.system_model || '未配置'}</option>
+          <option value="personal" disabled={!settings?.api_key_set}>个人 · {settings?.api_key_set ? settings.model : '请先配置'}</option>
+        </select>
+      </div>
+      <div>
+        <label htmlFor="prompt-version" className="video-label">提示词版本</label>
+        <select id="prompt-version" value={version} onChange={event => setVersion(event.target.value === '1' ? 1 : 2)}>
+          <option value="2">V2 · 结构优化</option><option value="1">V1 · 经典</option>
+        </select>
+      </div>
+    </div>
+    <div className="video-options">
+      <details>
+        <summary>补充要求{instructions && ' · 已填写'}</summary>
+        <textarea rows={3} maxLength={2000} value={instructions} aria-label="补充要求"
+          placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
+      </details>
+    </div>
+  </>
+
   return <div className="video-workspace">
     <div className="heading-row">
       <div><p className="eyebrow">VIDEO NOTES <span>✳</span></p><h1>视频转笔记</h1></div>
       <button className="text-button video-alt" onClick={onImport}><Icon name="upload" size={16} />导入字幕或文稿</button>
     </div>
-    <form className="video-form" onSubmit={submit}>
+    {!source && !queueActive && <div className="batch-tabs" role="group" aria-label="生成方式">
+      <button aria-pressed={!multiple} disabled={submitting} onClick={() => setMultiple(false)}>单个视频</button>
+      <button aria-pressed={multiple} disabled={busy} onClick={() => setMultiple(true)}>批量生成</button>
+    </div>}
+    <BatchQueue account={account} batch={batch} changed={setBatch} onOpen={onOpen} visible={multiple} onRefresh={onQueueRefresh} />
+    {!queueActive && (multiple ? <>
+      {statusError && <p className="auth-error">{statusError}<button onClick={onQueueRefresh}>重新检查</button></p>}
+      <BatchPlanner account={account} initial={url} options={payload} status={status} configured={configured}
+        model={model} onBusy={setSubmitting} onStarted={created => { setBatch(created); onQueueRefresh() }}>
+        {fields}
+      </BatchPlanner>
+    </> : <form className="video-form" onSubmit={submit}>
       <fieldset disabled={busy}>
         <label htmlFor="video-link" className="video-label">视频链接</label>
         <div className="video-link-box">
@@ -241,59 +317,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           <span><strong>复用已保存的原文</strong>　跳过解析和转写，生成另一篇笔记。原笔记会保留。</span>
           <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>改为重新解析</button>
         </div>}
-        <div className="video-type-header"><span id="video-type-label" className="video-label">笔记类型</span>
-          <button className="text-button" type="button" onClick={() => onTemplates(url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
-        </div>
-        <div className="video-types" role="radiogroup" aria-labelledby="video-type-label">
-          {(expanded ? videoTypes : compact).map((type) => <label key={type.id} className="video-type" data-type={type.id}>
-            <input type="radio" name="type" value={type.id} checked={selection === type.id}
-              onChange={() => { setSelection(type.id); setError('') }} />
-            <div><span><Icon name={type.id} size={20} /></span>{selection === type.id && <i><Icon name="check" size={13} /></i>}</div>
-            <strong>{type.name}</strong><small>{type.description}</small>
-          </label>)}
-        </div>
-        <div className="preset-more">
-          <button type="button" className="text-button" aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}>{expanded ? '收起更多类型' : '＋ ' + hiddenTypes.map(type => type.name).join('、')}</button>
-        </div>
-        {templates.length > 0 && <label className="video-custom">我的模板
-          <select value={custom?.id ?? ''} onChange={(event) => { setSelection(event.target.value || 'course'); setError('') }}>
-            <option value="">使用上方预设</option>
-            {templateOptions(templates).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>}
-        {templateError && <p className="auth-error">自定义模板加载失败，仍可使用预设。{templateError}</p>}
-        {!preset && !custom && <p className="auth-notice">请确认所选自定义模板仍然可用，或选择上方预设。</p>}
-        <div className="video-settings">
-          <div>
-            <span className="video-label" id="detail-label">详细程度</span>
-            <div className="note-depth" role="group" aria-labelledby="detail-label">
-              {(Object.keys(detailNames) as (keyof typeof detailNames)[]).map(key => <button key={key} type="button"
-                aria-pressed={depth === key} onClick={() => setDepth(key)}>{detailNames[key]}</button>)}
-            </div>
-          </div>
-          <div>
-            <label htmlFor="video-model" className="video-label">本次生成模型</label>
-            <select id="video-model" value={personal ? 'personal' : 'system'} disabled={!settings}
-              onChange={event => { setChoice(event.target.value as 'system' | 'personal'); setError('') }}>
-              <option value="system">系统 · {settings?.system_model || '未配置'}</option>
-              <option value="personal" disabled={!settings?.api_key_set}>个人 · {settings?.api_key_set ? settings.model : '请先配置'}</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="prompt-version" className="video-label">提示词版本</label>
-            <select id="prompt-version" value={version} onChange={event => setVersion(event.target.value === '1' ? 1 : 2)}>
-              <option value="2">V2 · 结构优化</option><option value="1">V1 · 经典</option>
-            </select>
-          </div>
-        </div>
-        <div className="video-options">
-          <details>
-            <summary>补充要求{instructions && ' · 已填写'}</summary>
-            <textarea rows={3} maxLength={2000} value={instructions} aria-label="补充要求"
-              placeholder="例如，重点解释公式推导，保留视频中的案例。" onChange={(event) => setInstructions(event.target.value)} />
-          </details>
-        </div>
+        {fields}
         {!source && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
           优先使用公开字幕。{!personalAsr && !settings.system_configured
             ? '无字幕时需先在模型设置中配置语音转写。'
@@ -333,7 +357,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </div>
       </>}
       {error && <p className="note-message note-error" role="alert">{error}</p>}
-    </form>
+    </form>)}
     <section aria-labelledby="recent-videos">
       <div className="section-heading"><h2 id="recent-videos">最近任务</h2>
         <button className="text-button" onClick={onHistory}>全部任务 <Icon name="arrow" size={15} /></button>
@@ -348,6 +372,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
               else if (item.resumable) void resume(item)
               else {
                 setReuse(undefined)
+                setMultiple(false)
                 setUrl(item.url)
                 setSelection(item.template_id ?? 'course')
                 setError('')

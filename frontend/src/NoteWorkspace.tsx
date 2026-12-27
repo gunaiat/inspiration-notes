@@ -10,6 +10,7 @@ const VideoReader = lazy(() => import('./VideoReader'))
 const NoteChat = lazy(() => import('./NoteChat'))
 
 interface Props {
+  backLabel?: string
   accountEmail: string
   initial: Note | NoteInput
   onBlockChange: (dirty: boolean, busy: boolean) => void
@@ -19,7 +20,7 @@ interface Props {
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate }: Props) {
+export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate, backLabel = '我的笔记' }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -146,9 +147,9 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'}>
     <header className="note-toolbar">
-      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={blocked} aria-label="返回我的笔记">
+      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={blocked} aria-label={'返回' + backLabel}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M21 12H3m7-7-7 7 7 7" /></svg>
-        <span>我的笔记</span>
+        <span>{backLabel}</span>
       </button>
       <span role="status">{busy ? '处理中…' : dirty ? '未保存' : saved ? '已保存' : '新笔记'}</span>
       <div className="note-tools">
