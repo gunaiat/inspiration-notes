@@ -1,6 +1,6 @@
 """Grounded per-note Q&A using the authenticated account's current text model."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, closing
 import re
 import sqlite3
@@ -230,7 +230,10 @@ def _save(owner: str, note_id: str, turn: Turn) -> None:
         )
 
 
-async def _events(owner: str, note_id: str, context: dict, config: user_models.ModelConfig) -> AsyncIterator[str]:
+async def stream_answer(
+    owner: str, context: dict, config: user_models.ModelConfig, save: Callable[[str, list[int]], dict],
+) -> AsyncIterator[str]:
+    """Stream deltas, then persist only validated answers and server-selected citation numbers."""
     try:
         stream = bailian.stream_chat(api_key=config.api_key, model=config.model, base_url=config.base_url, context=context)
         parts = []
@@ -258,19 +261,14 @@ async def _events(owner: str, note_id: str, context: dict, config: user_models.M
             index = int(match["id"])
             if index > len(passages):
                 return ""
-            cited[index] = passages[index - 1]
+            cited[index] = None
             return match[0]
 
         answer = _REFERENCE.sub(validate, answer).strip()
         if not answer:
             raise bailian.GenerationError("未收到有效的回答，请重试。")
-        turn = Turn(
-            id=str(uuid4()), question=context["question"], selection=context["selection"],
-            answer=answer, model=config.model, created_at=timestamps.now(),
-            citations=[Citation(**item) for item in cited.values()],
-        )
-        await run_in_threadpool(_save, owner, note_id, turn)
-        yield ai._line(type="done", turn=turn.model_dump())
+        result = await run_in_threadpool(save, answer, list(cited))
+        yield ai._line(type="done", **result)
     except bailian.GenerationError as exc:
         yield ai._line(type="error", message=str(exc))
     except Exception:
@@ -311,7 +309,17 @@ def ask(
             raise HTTPException(409, "Note changed")
         context = _context(note, source.transcript if source else "", payload, previous)
         _charge(owner, note, source)
-        return _ChatStream(key, _events(owner, note_id, context, config))
+
+        def save(answer: str, references: list[int]) -> dict:
+            turn = Turn(
+                id=str(uuid4()), question=payload.question, selection=payload.selection,
+                answer=answer, model=config.model, created_at=timestamps.now(),
+                citations=[Citation(**context["passages"][i - 1]) for i in references],
+            )
+            _save(owner, note_id, turn)
+            return {"turn": turn.model_dump()}
+
+        return _ChatStream(key, stream_answer(owner, context, config, save))
     except BaseException:
         _release(key)
         raise
