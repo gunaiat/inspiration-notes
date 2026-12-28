@@ -16,12 +16,12 @@ export function usePreview(account: string, version: number | undefined, input: 
   const [result, setResult] = useState<Check>()
   const [retry, setRetry] = useState(0)
   // The server only needs to know whether private instructions exist, never their contents.
-  const { url, model_mode, detail, prompt_version, source_note_id } = input
+  const { url, model_mode, detail, prompt_version, writing, source_note_id } = input
   const type = videoTypes.find((t) => t.id === input.template_id)
   const custom = !!input.instructions.trim()
   const video = JSON.stringify([account, url])
   const key = !source_note_id && supportedLink(url) && version !== undefined
-    ? JSON.stringify([account, version, url, type?.id, custom, model_mode, detail, prompt_version, refresh, retry])
+    ? JSON.stringify([account, version, url, type?.id, custom, model_mode, detail, prompt_version, writing, refresh, retry])
     : ''
 
   useEffect(() => {
@@ -32,7 +32,7 @@ export function usePreview(account: string, version: number | undefined, input: 
       try {
         const data = await tasksApi.preview(account, {
           url, note_type: type?.name ?? '', template_id: type?.id ?? 'private', template: type?.prompt ?? '',
-          instructions: custom ? 'custom' : '', model_mode, detail, prompt_version,
+          instructions: custom ? 'custom' : '', model_mode, detail, prompt_version, writing,
         }, version, signal)
         if (!signal.aborted) setResult({ key, video, data })
       } catch (err) {
@@ -40,7 +40,7 @@ export function usePreview(account: string, version: number | undefined, input: 
       }
     }, 400)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [account, key, video, version, url, type, custom, model_mode, detail, prompt_version])
+  }, [account, key, video, version, url, type, custom, model_mode, detail, prompt_version, writing])
   const current = key && result?.key === key ? result : undefined
   // Keep the same video's card in place on preset changes. Billing always uses the current check.
   const card = key && result?.video === video ? result.data : undefined

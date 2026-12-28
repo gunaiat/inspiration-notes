@@ -38,9 +38,9 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   const [done, setDone] = useState(0)
   const links = useMemo(() => batchLinks(text), [text])
   const version = status?.model_version
-  const { note_type, template_id, template, instructions, model_mode, detail, prompt_version } = options
+  const { note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing } = options
   const custom = !!instructions.trim()
-  const key = JSON.stringify([text, template_id, template, custom, model_mode, detail, prompt_version, version, retry])
+  const key = JSON.stringify([text, template_id, template, custom, model_mode, detail, prompt_version, writing, version, retry])
   const previous = useRef('')
   const ready = key === plan && !waiting
   const selected = parts.filter(p => checked.has(p.url) && allowed(p, skip))
@@ -82,7 +82,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
           const url = links.urls[i]
           try {
             groups[i] = await batchApi.preview(account, {
-              url, note_type, template_id, template, instructions: custom ? 'custom' : '', model_mode, detail, prompt_version,
+              url, note_type, template_id, template, instructions: custom ? 'custom' : '', model_mode, detail, prompt_version, writing,
             }, version!, signal)
           } catch (err) {
             if (signal.aborted) return
@@ -103,7 +103,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
       setWaiting(false)
     }, 550)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [account, custom, detail, key, links, model_mode, note_type, prompt_version, template, template_id, text, version])
+  }, [account, custom, detail, key, links, model_mode, note_type, prompt_version, template, template_id, text, version, writing])
 
   function choose(mode: 'all' | 'invert' | 'none') {
     setChecked(new Set(parts.filter(p => allowed(p, skip) && (mode === 'all' || mode === 'invert' && !checked.has(p.url))).map(p => p.url)))

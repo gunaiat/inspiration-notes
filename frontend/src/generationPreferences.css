@@ -1,0 +1,48 @@
+.writer-entry {
+  width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 15px;
+  padding: 12px 14px; text-align: left; background: #f5f8f4; color: #3b644f;
+  border: 1px solid #e2ebe2; border-radius: 11px; font-size: 13px;
+}
+.writer-entry:hover { border-color: #9cbaa6; }
+.writer-entry span { color: #62766b; font-size: 12px; }
+.writer-entry svg:last-child { margin-left: auto; }
+.writer-load { color: #95642e; font-size: 12px; margin: 7px 0; }
+.writer-dialog {
+  width: min(640px, 95vw); max-height: 91dvh; padding: 0; color: #304c3d;
+  border: 1px solid #dce7df; border-radius: 19px; box-shadow: 0 22px 65px #122e202e;
+}
+.writer-dialog[open] { display: flex; flex-direction: column; }
+.writer-dialog::backdrop { background: #12291f55; }
+.writer-dialog header, .writer-dialog footer {
+  display: flex; justify-content: space-between; align-items: center; padding: 18px 24px; gap: 10px;
+}
+.writer-dialog header { align-items: start; padding-bottom: 13px; border-bottom: 1px solid #ecf1ec; }
+.writer-dialog h2 { font-size: 20px; margin: 0; }
+.writer-dialog h2 small { display: inline-block; margin-left: 6px; padding: 2px 7px; background: #e6f3e8; color: #35634c; font-size: 12px; border-radius: 6px; vertical-align: middle; }
+.writer-dialog p { font-size: 12px; line-height: 1.65; margin: 6px 0 0; color: #62796a; }
+.writer-dialog header .text-button { font-size: 22px; padding: 0 4px; }
+.writer-dialog fieldset { min-height: 0; min-width: 0; margin: 0; padding: 2px 24px 16px; overflow: auto; border: 0; overscroll-behavior: contain; }
+.writer-dialog strong { font-size: 13px; font-weight: 620; }
+.writer-options { display: grid; align-items: center; grid-template-columns: 84px 1fr; margin-top: 14px; }
+.writer-options > div { display: flex; padding: 3px; background: #f1f5f1; border-radius: 10px; }
+.writer-options button { flex: 1; border: 1px solid transparent; color: #566e61; background: transparent; font-size: 13px; padding: 8px 2px; border-radius: 8px; }
+.writer-options button[aria-pressed=true] { border-color: #d6e4d8; background: #fff; color: #2a5c41; font-weight: 650; box-shadow: 0 1px 4px #254d3510; }
+.writer-toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; margin: 19px 0 2px; }
+.writer-toggles label { display: flex; justify-content: space-between; align-items: start; gap: 8px; padding: 14px 0; border-top: 1px solid #edf1ed; cursor: pointer; }
+.writer-toggles small { display: block; color: #647a6e; margin-top: 5px; font-size: 12px; line-height: 1.5; }
+.writer-toggles input { appearance: none; flex: none; width: 34px; height: 20px; padding: 3px; margin: 1px 0 0; background: #c3d1c7; border-radius: 11px; cursor: pointer; }
+.writer-toggles input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
+.writer-toggles input:checked { background: #47785d; }
+.writer-toggles input:checked::before { transform: translateX(14px); }
+.writer-dialog footer { flex-wrap: wrap; border-top: 1px solid #e7eee8; }
+.writer-dialog footer button:first-child { margin-right: auto; font-size: 13px; }
+.writer-dialog p[role=alert] { color: #9b4a3e; margin: 6px 24px 10px; }
+@media (max-width: 580px) {
+  .writer-dialog header, .writer-dialog footer { padding: 14px; gap: 6px; }
+  .writer-dialog fieldset { padding: 0 14px 14px; }
+  .writer-dialog footer button { padding: 9px 7px; font-size: 12px; }
+  .writer-options { grid-template-columns: 1fr; gap: 7px; }
+  .writer-options button { font-size: 12px; }
+  .writer-toggles { grid-template-columns: 1fr; }
+  .writer-entry span { width: 100%; order: 1; }
+}
