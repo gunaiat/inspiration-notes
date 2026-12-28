@@ -1,0 +1,18 @@
+.note-toolbar .version-button, .draft-tools, .draft-tools > div, .draft-tools button {
+  display: flex; align-items: center; gap: 8px;
+}
+.note-toolbar .version-button { gap: 0; }
+.version-button svg { margin-right: 6px; }
+.draft-tools { justify-content: space-between; margin: 0 0 10px; flex-wrap: wrap; }
+.draft-tools > div { margin-left: auto; }
+.note-editor .draft-tools label { margin: 0; }
+.draft-tools .text-button { font-size: 12px; }
+.edit-trigger { color: #2d5945; background: #ecf5ee; border: 1px solid #dbe9dd; padding: 7px 12px; font-size: 13px; font-weight: 600; border-radius: 8px; cursor: pointer; }
+.edit-trigger:hover:not(:disabled) { background: #dfeee4; }
+.draft-hint { font-size: 12px; line-height: 1.7; color: #627569; margin: 9px 0 0; }
+.note-workspace .note-toolbar, .note-tools { flex-wrap: wrap; }
+@media (max-width: 520px) {
+  .note-toolbar .version-button svg, .note-toolbar .chat-toggle svg, .note-toolbar [role=status] { display: none; }
+  .note-workspace .note-toolbar { padding-inline: 10px; }
+  .note-workspace .note-tools { gap: 5px; }
+}

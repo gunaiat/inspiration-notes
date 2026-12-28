@@ -1,0 +1,92 @@
+.version-dialog {
+  width: min(1170px, 95vw); height: min(890px, 91dvh); max-width: none; max-height: none;
+  padding: 0; border-radius: 18px; border: 1px solid #dce8df; color: #263e33;
+  box-shadow: 0 24px 90px #122e2038; background: #fff; overscroll-behavior: contain;
+}
+.version-dialog::backdrop { background: #10281f55; }
+.version-dialog[open] { display: flex; flex-direction: column; }
+.version-dialog > header, .version-dialog > header > div, .version-label, .version-title,
+.version-modes, .version-legend, .version-legend label, .version-legend > div, .merge-footer {
+  display: flex; align-items: center; gap: 10px;
+}
+.version-dialog > header, .version-label, .version-title, .version-modes, .merge-footer { justify-content: space-between; }
+.version-dialog > header { padding: 16px 24px; border-bottom: 1px solid #e3ebe5; }
+.version-dialog > header > div { align-items: baseline; flex-wrap: wrap; }
+.version-dialog h2 { font-size: 19px; margin: 0; }
+.version-dialog header small, .version-label time { font-size: 12px; color: #668071; }
+.version-dialog header button.text-button { font-size: 24px; line-height: 1; }
+.version-columns, .diff-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.version-columns > :first-child, .diff-row > :first-child { border-right: 1px solid #e1eae3; }
+.version-heads { background: #fafcf9; border-bottom: 1px solid #e0eae1; }
+.version-heads > div { padding: 14px 24px; }
+.version-label { min-height: 34px; color: #46715a; font-size: 13px; font-weight: 600; }
+.version-label time { font-weight: 400; }
+.version-dialog select {
+  min-width: 0; width: 100%; font-size: 13px; padding: 7px 8px; color: #294537;
+  border: 1px solid #ccded0; background: white; border-radius: 7px; text-overflow: ellipsis;
+}
+.version-label select { flex: 1; max-width: 78%; }
+.version-info p, .version-title strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.version-info p { font-size: 12px; margin: 6px 0 0; color: #64786d; min-height: 1.4em; }
+.version-info .version-metrics { color: #3d5d4b; font-size: 13px; }
+.version-title { min-height: 27px; margin-top: 7px; font-size: 16px; }
+.version-title button {
+  flex-shrink: 0; background: none; color: #37654e; cursor: pointer; padding: 4px 8px; border: 1px solid #c9dece;
+  border-radius: 8px; font-size: 12px;
+}
+.version-title button:hover { background: #eff5ef; }
+.version-title button[aria-pressed=true] { background: #fbf2df; color: #8e5e22; border-color: #eddbb7; }
+.version-modes { border-bottom: 1px solid #e9efea; padding: 9px 24px; flex-wrap: wrap; }
+.version-modes > div { padding: 3px; border-radius: 9px; background: #eff4ef; }
+.version-modes > div button {
+  padding: 7px 13px; color: #5a7164; background: transparent; border: 0;
+  border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.version-modes button[aria-pressed=true] { color: #2b5e44; background: white; box-shadow: 0 1px 4px #27442c21; }
+.version-modes .note-secondary { padding: 7px 12px; }
+.version-legend { flex-wrap: wrap; padding: 11px 24px; color: #486153; font-size: 12px; border-bottom: 1px solid #edf2ee; }
+.version-legend > span { border-radius: 5px; padding: 3px 7px; }
+.version-legend .old { background: #fff0ed; color: #a14134; }
+.version-legend .new { background: #e4f4e6; color: #29683c; }
+.version-legend .change { background: #eaf1fb; color: #375c8a; }
+.version-legend label { margin-left: auto; gap: 4px; cursor: pointer; }
+.version-legend input { accent-color: #3f704d; }
+.version-legend .text-button { font-size: 12px; }
+.version-scroll, .prose-view { flex: 1; min-height: 150px; }
+.version-scroll, .prose-view article { overflow: auto; overscroll-behavior: contain; scrollbar-color: #cbdbcf transparent; }
+.diff-row { font: 13px/1.75 Consolas, "Microsoft YaHei", monospace; color: #3e5247; }
+.diff-row > div { display: flex; padding: 4px 13px 4px 0; min-height: 28px; }
+.diff-row small { color: #778b80; text-align: right; padding-right: 12px; min-width: 49px; user-select: none; }
+.diff-row span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-row mark { color: inherit; }
+.diff-row.added > div:last-child, .diff-row.changed > div:last-child { background: #e8f6e9; }
+.diff-row.removed > div:first-child, .diff-row.changed > div:first-child { background: #fff0ec; }
+.diff-row > div:first-child mark { background: #ffcec1; }
+.diff-row > div:last-child mark { background: #bbebc3; }
+.prose-view { grid-template-rows: minmax(0, 1fr); }
+.prose-view .note-reader { padding: 16px 24px 56px; font-size: 14px; }
+.prose-view .note-reader > :first-child { margin-top: 0; }
+.version-empty { text-align: center; padding: 48px 26px; color: #587260; font-size: 14px; line-height: 1.8; }
+.version-empty p { margin: 4px 0; }
+.merge-controls { border-bottom: 1px solid #e3ebe6; }
+.merge-controls label { padding: 12px 24px; font-size: 13px; color: #536e5c; }
+.merge-controls select { display: block; margin-top: 6px; }
+.merge-footer { padding: 12px 24px; border-top: 1px solid #e3ebe6; font-size: 13px; color: #54715e; }
+.merge-footer button { flex: none; }
+.version-dialog .version-notice, .version-error { padding: 10px 24px; margin: 0; font-size: 13px; color: #32604a; background: #ebf5ec; }
+.version-error { background: #fff4ee; }
+.version-error, .merge-footer [role=alert] { color: #9c4439; }
+.version-error button { margin-left: 12px; }
+@media (max-width: 720px) {
+  .version-dialog { height: 96dvh; width: 97vw; border-radius: 12px; }
+  .version-dialog > header, .version-legend, .merge-controls label, .merge-footer, .version-modes, .version-heads > div, .prose-view .note-reader { padding: 9px 10px; }
+  .version-label, .version-title { align-items: start; flex-direction: column; gap: 4px; }
+  .version-label { min-height: 49px; }
+  .version-label select { max-width: none; }
+  .version-title strong { max-width: 100%; font-size: 14px; }
+  .version-info p { white-space: normal; font-size: 11px; overflow-wrap: anywhere; }
+  .version-modes > div button, .version-modes .note-secondary { font-size: 12px; padding: 6px; }
+  .version-legend, .version-dialog > header > div, .version-modes { gap: 4px; }
+  .diff-row { font-size: 12px; }
+  .diff-row small { min-width: 26px; padding-right: 4px; }
+}

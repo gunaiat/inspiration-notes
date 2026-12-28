@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ChatInput } from './chatApi'
+import { findSelection } from './noteSections'
 
 const actions = {
   解释: '用通俗的话解释这段文字，结合上下文举一个例子。',
@@ -11,11 +12,16 @@ const actions = {
 
 interface Quote {
   selection: string
+  editable: boolean
   left: number
   top: number
 }
 
-export default function QuoteActions({ onSelect }: { onSelect: (input: ChatInput) => void }) {
+export default function QuoteActions({ onSelect, content, onEdit }: {
+  onSelect: (input: ChatInput) => void
+  content: string
+  onEdit: (range: { start: number; end: number }) => void
+}) {
   const [quote, setQuote] = useState<Quote>()
   useEffect(() => {
     const hide = () => setQuote(undefined)
@@ -37,8 +43,10 @@ export default function QuoteActions({ onSelect }: { onSelect: (input: ChatInput
       if (!selection) return hide()
       const rect = range.getBoundingClientRect()
       const top = rect.top >= 58 ? rect.top - 52 : Math.min(rect.bottom + 8, window.innerHeight - 52)
-      const left = Math.max(136, Math.min(rect.left + rect.width / 2, window.innerWidth - 136))
-      setQuote({ selection, left, top })
+      const margin = Math.min(160, window.innerWidth / 2)
+      const left = Math.max(margin, Math.min(rect.left + rect.width / 2, window.innerWidth - margin))
+      const editable = !!element.closest('.note-reader') && !element.closest('.note-heading, a')
+      setQuote({ selection, editable, left, top })
     }
     document.addEventListener('selectionchange', track)
     window.addEventListener('resize', hide)
@@ -63,9 +71,15 @@ export default function QuoteActions({ onSelect }: { onSelect: (input: ChatInput
   }, [quote])
 
   if (!quote) return null
+  const range = quote.editable && findSelection(content, quote.selection)
   return createPortal(<div role="group" aria-label="选中文字操作" className="quote-actions"
     style={{ top: quote.top, left: quote.left }} onMouseDown={event => event.preventDefault()}>
-    {quote.selection.length > 4000 ? <span>请选取 4,000 字以内的内容</span> :
+    {range && <button onClick={() => {
+      document.getSelection()?.removeAllRanges()
+      setQuote(undefined)
+      onEdit(range)
+    }}>AI 编辑</button>}
+    {quote.selection.length > 4000 ? !range && <span>请选取 4,000 字以内的内容</span> :
       Object.entries(actions).map(([label, question]) => <button key={label} type="button" onClick={() => {
         onSelect({ question, selection: quote.selection })
         document.getSelection()?.removeAllRanges()

@@ -1,0 +1,79 @@
+.edit-dialog {
+  width: min(980px, 95vw);
+  max-width: none;
+  max-height: 92dvh;
+  padding: 0;
+  border: 1px solid #dce7df;
+  border-radius: 19px;
+  color: #28483a;
+  box-shadow: 0 20px 80px #14281e30;
+  font-size: 14px;
+}
+.edit-dialog[open] { display: flex; flex-direction: column; }
+.edit-dialog::backdrop { background: #0c2a204d; }
+.edit-dialog > header, .edit-row, .edit-mode, .edit-dialog h2, .edit-dialog h3, .edit-buttons, .edit-model {
+  display: flex; align-items: center; gap: 10px;
+}
+.edit-dialog > header { padding: 15px 24px; border-bottom: 1px solid #e4ece6; }
+.edit-dialog h2 { flex: none; font-size: 18px; margin: 0 6px 0 0; }
+.edit-dialog > header span { color: #6b8276; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.edit-dialog > header button { margin-left: auto; font-size: 22px; line-height: 1; }
+.edit-form { padding: 18px 24px; overflow: auto; overscroll-behavior: contain; }
+.edit-dialog fieldset { padding: 0; margin: 0; border: none; min-width: 0; }
+.edit-mode { padding: 3px; border-radius: 9px; background: #edf3ed; gap: 2px; }
+.edit-row { flex-wrap: wrap; }
+.edit-dialog small { color: #657a6d; font-size: 12px; font-weight: 400; }
+.edit-mode button, .edit-operations button {
+  border: 1px solid transparent; border-radius: 7px; font-size: 13px; color: #476451;
+  background: transparent; padding: 6px 11px; cursor: pointer;
+}
+.edit-mode button[aria-pressed=true] { background: white; color: #28533f; box-shadow: 0 1px 4px #203e281a; }
+.edit-dialog select, .edit-dialog textarea {
+  border: 1px solid #d9e5da; background: white; padding: 8px 10px; border-radius: 9px;
+  font: inherit; color: #305744; min-width: 0; outline-color: #75a48e;
+}
+.edit-dialog select { flex: 1 1 180px; max-width: 100%; }
+.edit-dialog textarea { width: 100%; resize: vertical; display: block; line-height: 1.6; max-height: 180px; }
+.edit-operations { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 12px; }
+.edit-operations button { border-color: #e0e9e1; padding-inline: 10px; }
+.edit-operations button:hover:not(:disabled), .edit-operations button[aria-pressed=true] {
+  background: #edf6ef; border-color: #82ab8e; color: #225c41;
+}
+.edit-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+.edit-panels section { min-width: 0; border-radius: 12px; border: 1px solid #e0e8e1; overflow: hidden; }
+.edit-dialog h3 {
+  min-height: 42px; font-size: 14px; margin: 0; justify-content: space-between;
+  padding: 8px 14px; border-bottom: 1px solid #e6ede6; background: #f8faf8;
+}
+.edit-panels section:last-child h3 { color: #286147; background: #edf6ef; }
+.edit-dialog h3 button { font-size: 12px; padding: 0; }
+.edit-pane { padding: 14px; height: clamp(155px, 100dvh - 520px, 380px); overflow: auto; line-height: 1.8; }
+.edit-raw { white-space: pre-wrap; overflow-wrap: anywhere; color: #465d4f; }
+.edit-placeholder { padding: 15px 8px; color: #698071; font-size: 13px; text-align: center; }
+.edit-pane .note-reader { font-size: 14px; line-height: 1.8; }
+.edit-pane .note-reader > :first-child { margin-top: 0; }
+.edit-pane .note-reader :is(h1,h2,h3) { display: block; font-size: 16px; padding: 0; min-height: 0; border: 0; background: none; }
+.edit-dialog > footer {
+  padding: 14px 24px 18px; margin: 0; border-top: 1px solid #e4ece6;
+  color: #6a7f70; text-align: left; font-size: 12px;
+}
+.edit-model, .edit-buttons { flex-wrap: wrap; gap: 7px; }
+.edit-model { flex: 1 1 215px; min-width: 0; }
+.edit-model a { color: #386147; overflow-wrap: anywhere; text-decoration: none; font-size: 13px; }
+.edit-model a:hover { text-decoration: underline; }
+.edit-buttons { margin-left: auto; }
+.edit-dialog > footer p { margin: 8px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.edit-dialog > footer p[role] { margin: 0 0 6px; font-size: 13px; color: #326a45; }
+.edit-dialog > footer p[role=alert] { color: #a74636; }
+@media (max-width: 680px), (max-height: 570px) {
+  .edit-dialog[open] { display: block; overflow-y: auto; }
+  .edit-dialog > header, .edit-form, .edit-dialog > footer { padding: 12px 14px; }
+  .edit-dialog > header { position: sticky; top: 0; background: white; z-index: 1; }
+  .edit-buttons button { padding: 7px 9px; }
+  .edit-operations button, .edit-mode button { font-size: 12px; padding: 6px 8px; }
+}
+@media (max-width: 620px) {
+  .edit-panels { grid-template-columns: 1fr; gap: 9px; }
+  .edit-pane { height: auto; min-height: 65px; max-height: 27dvh; padding: 10px 12px; }
+  .edit-placeholder { padding: 0; margin: 0; }
+}

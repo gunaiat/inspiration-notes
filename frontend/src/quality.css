@@ -10,3 +10,9 @@
 .quality-dialog summary { cursor:pointer; }
 .quality-dialog details p { background:#f4f7f3; border-radius:9px; padding:10px 14px; margin:8px 0 0; }
 .quality-dialog footer { display:block; text-align:left; margin:16px 0 0; padding:0; }
+.check-count { display: inline-block; background: #fbefdd; color: #945823; padding: 1px 6px; margin-left: 4px; border-radius: 8px; font-size: 11px; }
+.check-stats { margin: 15px 0; background: #eff6ef; color: #38614d; font-size: 13px; padding: 10px 14px; border-radius: 9px; }
+.check-finding { display: grid; width: 100%; text-align: left; gap: 5px; padding: 12px; background: white; color: #344c3f; font-size: 13px; border: 1px solid #e3ece5; border-radius: 10px; margin: 7px 0; cursor: pointer; }
+.check-finding strong { color: #935726; font-size: 12px; }
+.check-finding small { overflow-wrap: anywhere; }
+.check-finding:hover { background: #f7faf6; border-color: #a3bfab; }
