@@ -10,6 +10,7 @@ export interface OrganizationItem {
   folder_id: string | null
   favorite: boolean
   pinned: boolean
+  primary?: boolean
   tags: string[]
   revision: number
   url?: string | null

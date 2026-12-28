@@ -14,6 +14,7 @@ from threading import Lock
 
 from app import bilibili, note_sources
 from app.database import connect
+from app.video_preferences import WritingStyle
 
 HIT = "已复用系统缓存，笔记已保存"
 # The same transcript remains reusable after a change to the writing or layout rules.
@@ -22,14 +23,21 @@ _pending: set[str] = set()
 _lock = Lock()
 
 
-def preset_key(template_id: str, name: str, template: str, detail: str = "standard", prompt_version: int = 1) -> str | None:
+def preset_key(
+    template_id: str, name: str, template: str, detail: str = "standard", prompt_version: int = 1,
+    style: WritingStyle | None = None,
+) -> str | None:
     if template_id not in ("course", "detailed", "brief", "tutorial", "technical", "interview", "meeting", "reading"):
         return None
     # Include the exact prompt and name. Clients control these fields, so a
     # modified prompt can never supply a cached answer for a different one.
     # Keep the previous standard preset addressable through the classic prompt.
     options = [] if (prompt_version, detail) == (1, "standard") else [prompt_version, detail]
-    return sha256(json.dumps([_FORMAT_VERSION, template_id, name, template, *options]).encode()).hexdigest()
+    if prompt_version == 3:
+        options.append((style or WritingStyle()).model_dump())
+    # Leave V1/V2 addresses unchanged so old cache-only jobs still resume for free.
+    layout = 3 if prompt_version == 3 else _FORMAT_VERSION
+    return sha256(json.dumps([layout, template_id, name, template, *options], sort_keys=True).encode()).hexdigest()
 
 
 def _key(url: str) -> str:

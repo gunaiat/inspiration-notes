@@ -50,6 +50,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   const [batch, setBatch] = useState(false)
   const [checked, setChecked] = useState<Selected[]>([])
   const [expanded, setExpanded] = useState<string[]>([])
+  const [compareId, setCompareId] = useState<string>()
   const [dialog, setDialog] = useState<LibraryDialog>()
   const entries = useMemo(() => buildLibrary(notes, tasks, org.items), [notes, tasks, org.items])
   const visible = useMemo(() => filterLibrary(entries, filter, query, criteria, org.folders), [entries, filter, query, criteria, org.folders])
@@ -216,7 +217,8 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     if (!opened) window.scrollTo(0, returnScroll.current)
   }, [opened])
 
-  function open(note: Note | NoteInput) {
+  function open(note: Note | NoteInput, compare = false) {
+    setCompareId(compare && 'id' in note ? note.id : undefined)
     setNotice('')
     setError('')
     returnScroll.current = window.scrollY
@@ -268,7 +270,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     const titles = selectable.filter(row => selected.some(item => item.id === row.note?.id)).map(row => row.title)
     if (!selected.length || !window.confirm('永久删除所选的 ' + selected.length + ' 篇笔记？\n' +
       titles.slice(0, 6).map(title => '《' + title + '》').join('、') + (titles.length > 6 ? ' 等' : '') +
-      '\n原文、关联任务和引用这些笔记的知识库对话也会删除。此操作无法撤销。')) return
+      '\n历史版本、原文、关联任务和使用这些笔记的知识库对话也会删除。此操作无法撤销。')) return
     await mutate(async () => {
       await organizationApi.remove(accountEmail, selected)
       const removed = new Set(selected.map(item => item.id))
@@ -305,6 +307,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   }
 
   if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    showVersions={'id' in opened && compareId === opened.id}
     onGenerate={onGenerate}
     onClose={() => setOpened()}
     onSaved={(note) => {
@@ -417,6 +420,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                   disabled={locked || (!chosen && selected.length >= 500)} onChange={() =>
                     setChecked(chosen ? selected.filter(item => item.id !== note.id) : [...selected, selectedNote(row)])} />}
                 <span>{task ? taskStatusNames[task.status] : '笔记'}</span>
+                {meta?.primary && <strong className="library-primary">主版本</strong>}
                 {(task?.note_type || meta?.url) && <strong>{noteType(row)}</strong>}
                 {meta?.detail && Object.hasOwn(detailNames, meta.detail) &&
                   <small>{detailNames[meta.detail as keyof typeof detailNames]}{meta.prompt_version && ' · V' + meta.prompt_version}</small>}
@@ -447,6 +451,8 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 {!index && count > 1 && <button className="show-versions" aria-expanded={show}
                   onClick={() => setExpanded(current => show ? current.filter(key => key !== head) : [...current, head])}>
                   {show ? '收起版本 ↑' : '同一视频 · ' + count + ' 个版本 ↓'}</button>}
+                {!index && count > 1 && <button className="show-versions" disabled={disabled}
+                  onClick={() => open(note, true)}>对比版本</button>}
               </div>}
             </div>
             <div className="library-actions">

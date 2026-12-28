@@ -6,6 +6,8 @@ import { confirmResume, generationLink, isRunning, taskMetrics, tasksApi, taskSt
 import { modelApi, bailianAsrModel, type ModelConfig } from './modelApi'
 import PreviewCard, { usePreview } from './VideoPreview'
 import { detailNames } from './noteReview'
+import GenerationPreferencesDialog from './GenerationPreferencesDialog'
+import { defaults, layouts, preferencesApi, tableModes } from './generationPreferences'
 import { templatesApi, type SavedTemplate } from './templatesApi'
 import { templateOptions } from './noteTemplates'
 import { videoIcons, videoTypes } from './videoTypes'
@@ -51,8 +53,14 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const [templateError, setTemplateError] = useState('')
   const [instructions, setInstructions] = useState('')
   const [expanded, setExpanded] = useState(() => videoTypes.slice(4).some(type => type.id === initialType))
-  const [depth, setDepth] = useState<keyof typeof detailNames>('standard')
-  const [version, setVersion] = useState<1 | 2>(2)
+  const [prefs, setPrefs] = useState(defaults)
+  const { detail: depth, writing } = prefs
+  const [version, setVersion] = useState<1 | 2 | 3>(3)
+  const [editing, setEditing] = useState(false)
+  const [preferenceError, setPreferenceError] = useState('')
+  const [preferenceRetry, setPreferenceRetry] = useState(0)
+  const [ready, setReady] = useState(false)
+  const [notice, setNotice] = useState('')
   const [settings, setSettings] = useState<ModelConfig>()
   const [choice, setChoice] = useState<'system' | 'personal'>()
   const [status, setStatus] = useState<AiStatus | null>(null)
@@ -81,17 +89,31 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     url: link, template_id: selection, note_type: preset?.name ?? custom?.name ?? '',
     template: preset?.prompt ?? custom?.content ?? '', instructions, source_note_id: source,
     detail: depth, prompt_version: version, model_mode: personal ? 'personal' : 'system',
+    writing: version === 3 ? writing : undefined,
   }
-  const preview = usePreview(account, multiple || queueActive ? undefined : status?.model_version, payload, checking)
+  const preview = usePreview(account, multiple || queueActive || !ready ? undefined : status?.model_version, payload, checking)
   const cacheable = !source && !!preset && !instructions.trim() && !personal
   const hit = cacheable && preview.data?.cache === 'full'
   const overlong = (preview.data?.duration ?? 0) > 7200
   const canPay = !!configured && !exhausted
   const freeOnly = hit || (!canPay && cacheable && !!preview.error)
-  const canGenerate = !!status && !statusError && !preview.pending && !overlong && (canPay || freeOnly)
+  const canGenerate = ready && !!status && !statusError && !preview.pending && !overlong && (canPay || freeOnly)
   const compact = videoTypes.slice(0, 4)
   if (preset && !compact.includes(preset)) compact[3] = preset
   const hiddenTypes = videoTypes.filter(type => !compact.includes(type))
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    setReady(false)
+    setPreferenceError('')
+    preferencesApi.get(account, signal).then(saved => {
+      if (!signal.aborted) { setPrefs(saved); setReady(true) }
+    }).catch(err => {
+      if (!signal.aborted) { setPreferenceError(message(err)); setReady(true) }
+    })
+    return () => controller.abort()
+  }, [account, preferenceRetry])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -246,7 +268,9 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         <span className="video-label" id="detail-label">详细程度</span>
         <div className="note-depth" role="group" aria-labelledby="detail-label">
           {(Object.keys(detailNames) as (keyof typeof detailNames)[]).map(key => <button key={key} type="button"
-            aria-pressed={depth === key} onClick={() => setDepth(key)}>{detailNames[key]}</button>)}
+            aria-pressed={depth === key} disabled={!ready} onClick={() => {
+              setPrefs({ ...prefs, detail: key }); setNotice('')
+            }}>{detailNames[key]}</button>)}
         </div>
       </div>
       <div>
@@ -259,11 +283,28 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       </div>
       <div>
         <label htmlFor="prompt-version" className="video-label">提示词版本</label>
-        <select id="prompt-version" value={version} onChange={event => setVersion(event.target.value === '1' ? 1 : 2)}>
+        <select id="prompt-version" value={version} onChange={event => {
+          setVersion(Number(event.target.value) as 1 | 2 | 3); setNotice('')
+        }}>
+          <option value="3">V3 · 个性化排版</option>
           <option value="2">V2 · 结构优化</option><option value="1">V1 · 经典</option>
         </select>
       </div>
     </div>
+    <button type="button" className="writer-entry" aria-label="生成偏好" aria-haspopup="dialog"
+      disabled={!ready} onClick={() => setEditing(true)}>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+        <path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+      </svg>
+      <strong>生成偏好</strong>
+      <span role="status">{!ready ? '读取中…' : version !== 3 ? '当前为固定排版，应用偏好将切换至 V3'
+        : (notice && notice + ' · ') + layouts[writing.layout] + ' · ' + tableModes[writing.tables]
+          + (writing.timestamps ? ' · 匹配章节时间戳' : ' · 隐藏时间戳')}</span>
+      <Icon name="arrow" size={15} />
+    </button>
+    {preferenceError && <p className="writer-load" role="alert">{preferenceError}暂用当前显示的设置。
+      <button type="button" className="text-button" onClick={() => setPreferenceRetry(n => n + 1)}>重新读取</button>
+    </p>}
     <div className="video-options">
       <details>
         <summary>补充要求{instructions && ' · 已填写'}</summary>
@@ -274,6 +315,11 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   </>
 
   return <div className="video-workspace">
+    {editing && <GenerationPreferencesDialog account={account} initial={prefs} canSave={!preferenceError}
+      onClose={() => setEditing(false)} onApply={(value, saved) => {
+        setPrefs(value); setVersion(3); setEditing(false); setError('')
+        setNotice(saved ? '已保存为默认' : '已应用')
+      }} />}
     <div className="heading-row">
       <div><p className="eyebrow">VIDEO NOTES <span>✳</span></p><h1>视频转笔记</h1></div>
       <button className="text-button video-alt" onClick={onImport}><Icon name="upload" size={16} />导入字幕或文稿</button>
@@ -285,7 +331,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     <BatchQueue account={account} batch={batch} changed={setBatch} onOpen={onOpen} visible={multiple} onRefresh={onQueueRefresh} />
     {!queueActive && (multiple ? <>
       {statusError && <p className="auth-error">{statusError}<button onClick={onQueueRefresh}>重新检查</button></p>}
-      <BatchPlanner account={account} initial={url} options={payload} status={status} configured={configured}
+      <BatchPlanner account={account} initial={url} options={payload} status={ready ? status : null} configured={configured}
         model={model} onBusy={setSubmitting} onStarted={created => { setBatch(created); onQueueRefresh() }}>
         {fields}
       </BatchPlanner>

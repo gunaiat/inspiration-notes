@@ -1,3 +1,5 @@
+import type { Preferences, WritingStyle } from './generationPreferences.js'
+
 export const taskStatusNames = {
   awaiting_integration: '已收藏',
   resolving: '正在解析视频',
@@ -35,8 +37,9 @@ export interface GenerateTaskInput {
   instructions: string
   source_note_id?: string
   model_mode?: 'default' | 'system' | 'personal'
-  detail?: 'concise' | 'standard' | 'deep'
-  prompt_version?: 1 | 2
+  detail?: Preferences['detail']
+  prompt_version?: 1 | 2 | 3
+  writing?: WritingStyle
   cache_mode?: 'auto' | 'only' | 'refresh'
 }
 
@@ -157,17 +160,17 @@ export const tasksApi = {
   },
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  preview: (account: string, { url, note_type, template_id, template, instructions, model_mode, detail, prompt_version }: GenerateTaskInput, modelVersion: number, signal: AbortSignal) =>
+  preview: (account: string, { url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing }: GenerateTaskInput, modelVersion: number, signal: AbortSignal) =>
     request(account, '/preview', {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing }),
     }, isPreview),
-  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, cache_mode }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, cache_mode }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode }),
     }, isTask),
   resume: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),

@@ -615,6 +615,51 @@ STANDARD = {
 }
 
 
+def test_v3_resume_uses_frozen_layout_after_account_preferences_change(clients):
+    alice = clients[0]
+    original = bailian.stream.side_effect
+
+    async def interrupted(**kwargs):
+        raise bailian.GenerationError("模拟中断")
+        yield
+
+    bailian.stream.side_effect = interrupted
+    path = submit(alice, prompt_version=3, detail="detailed", writing={"tables": "avoid", "timestamps": True})
+    assert finished(alice, path)["status"] == "failed"
+    prefs = {"revision": 0, "detail": "concise", "writing": {"tables": "prefer"}}
+    assert alice.put("/api/video-preferences", headers=ALICE, json=prefs).status_code == 200
+    bailian.stream.side_effect = original
+    assert alice.post(path + "/resume", headers=ALICE).status_code == 202
+    done = finished(alice, path)
+    assert done["status"] == "completed"
+    assert "尽量不用表格" in bailian.stream.call_args.kwargs["instructions"]
+    assert alice.get(STATUS).json()["calls"] == 1
+    saved = alice.get("/api/notes/" + done["note_id"] + "/source", headers=ALICE).json()
+    assert saved["timestamps"] and saved["detail"] == "detailed"
+
+
+def test_v3_cache_only_matches_same_writing_preferences_and_reuses_public_source(clients):
+    alice, bob, _ = clients
+    options = {**STANDARD, "prompt_version": 3, "detail": "detailed", "writing": {"tables": "avoid"}}
+    first = finished(alice, submit(alice, **options))
+    assert first["status"] == "completed"
+    assert "尽量不用表格" in bailian.stream.call_args.kwargs["instructions"]
+    assert bailian.stream.call_args.kwargs["custom_layout"]
+    source = alice.get("/api/notes/" + first["note_id"] + "/source", headers=ALICE).json()
+    assert source["detail"] == "detailed" and source["prompt_version"] == 3 and not source["timestamps"]
+    free = {**options, "cache_mode": "only"}
+    hit = finished(bob, submit(bob, BOB, **free))
+    assert hit["message"] == video_cache.HIT and hit["note_id"] != first["note_id"]
+    changed = {**options, "writing": {"tables": "avoid", "timestamps": True}}
+    for unsafe in (changed, {**options, "prompt_version": 2}, {**options, "instructions": "私人要求"}):
+        assert bob.post(GENERATE, headers=BOB, json={**unsafe, "cache_mode": "only"}).status_code == 409
+    assert bob.get(STATUS).json()["calls"] == 0
+    new = finished(bob, submit(bob, BOB, **changed))
+    assert new["status"] == "completed" and new["message"] != video_cache.HIT
+    assert bob.get("/api/notes/" + new["note_id"] + "/source", headers=BOB).json()["timestamps"]
+    assert bilibili.resolve.await_count == 1 and bailian.stream.call_count == 2
+
+
 def submit(client, headers=ALICE, *, version=0, **changes):
     result = client.post(GENERATE, headers={**headers, "X-Expected-Model-Version": str(version)},
                          json={**STANDARD, **changes})

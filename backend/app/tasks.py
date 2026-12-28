@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 
+from app import note_versions
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
@@ -202,9 +203,13 @@ def create_task(payload: TaskInput, owner_id: str = Depends(require_user)) -> Ta
 def delete_task(task_id: str, owner_id: str = Depends(require_user)) -> Response:
     with closing(_connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute("SELECT status FROM tasks WHERE id=? AND owner_id=?", (task_id, owner_id)).fetchone()
+        row = connection.execute("SELECT status,note_id FROM tasks WHERE id=? AND owner_id=?", (task_id, owner_id)).fetchone()
         if row and row["status"] in (*ACTIVE, "queued"):
             raise HTTPException(status_code=409, detail="请先停止正在处理的任务。")
+        if row and row["status"] == "completed" and row["note_id"]:
+            # A pre-upgrade client may delete a task before opening the library.
+            # Backfill generation metadata while the task and its usage still exist.
+            note_versions.ensure(connection)
         cursor = connection.execute("DELETE FROM tasks WHERE id = ? AND owner_id = ?", (task_id, owner_id))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
