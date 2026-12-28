@@ -14,13 +14,16 @@ import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
 
 const KnowledgePage = lazy(() => import('./KnowledgePage'))
+const CoursesPage = lazy(() => import('./CoursesPage').then(module => ({ default: module.CoursesPage })))
+const LessonReader = lazy(() => import('./LessonReader'))
 
-type Page = 'overview' | 'notes' | 'knowledge' | 'templates' | 'models'
-type IconName = 'spark' | 'grid' | 'note' | 'knowledge' | 'template' | 'sliders'
+type Page = 'overview' | 'notes' | 'courses' | 'knowledge' | 'templates' | 'models'
+type IconName = 'spark' | 'grid' | 'note' | 'course' | 'knowledge' | 'template' | 'sliders'
 
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'overview', label: '工作台', icon: 'grid' },
   { id: 'notes', label: '我的笔记', icon: 'note' },
+  { id: 'courses', label: '我的课程', icon: 'course' },
   { id: 'knowledge', label: '知识库', icon: 'knowledge' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
   { id: 'models', label: '模型设置', icon: 'sliders' },
@@ -31,6 +34,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     spark: <><path d="M12 2.5 13.9 8l5.6 1.9-5.6 1.9-1.9 5.6-1.9-5.6-5.6-1.9L10.1 8 12 2.5Z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></>,
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
     note: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
+    course: <path d="m2 9 10-5 10 5-10 5L2 9Zm4 2v6q6 5 12 0v-6m4-2v7" />,
     knowledge: <><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1Zm9 1v14M6 9l3 .6M6 13l3 .6m6-4 3-.6m-3 4.6 3-.6"/></>,
     sliders: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
     template: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M12.5 8H17M12.5 12H17" /></>,
@@ -47,14 +51,18 @@ interface View {
   videoUrl?: string
   sourceNoteId?: string
   templateId?: string
+  courseId?: string
+  lessonId?: string
+  batchUrls?: string[]
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId }, setView] = useState<View>(() => {
+  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId, courseId, lessonId, batchUrls }, setView] = useState<View>(() => {
     const requested = new URLSearchParams(window.location.search).get('page')
     return { page: navigation.find(item => item.id === requested)?.id ?? 'overview' }
   })
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
+  const reading = !!opened || (page === 'courses' && !!noteId)
   const setOpened = useCallback((note?: Note | NoteInput) => {
     setView((view) => view.page === 'notes' || view.page === 'knowledge' ? { ...view, opened: note, noteId: undefined } : view)
   }, [])
@@ -70,7 +78,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     setView({ page: 'notes', opened: draft })
   }
   const navigate = (next: Page) => {
-    if (next === page && !opened) return
+    if (next === page && !reading) return
     if (noteBlock.busy) return
     if (noteBlock.dirty && !window.confirm('当前页面有未保存的修改，确定放弃吗？')) return
     setView({ page: next })
@@ -87,7 +95,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       setLogoutError(error instanceof Error ? error.message : '退出失败，请重试。')
     } finally { setLoggingOut(false) }
   }
-  return <div className={opened ? 'app-shell note-open' : page === 'knowledge' ? 'app-shell kb-open' : 'app-shell'}>
+  return <div className={reading ? 'app-shell note-open' : page === 'knowledge' ? 'app-shell kb-open' : 'app-shell'}>
     <aside className="sidebar" inert={loggingOut}>
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
@@ -95,7 +103,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 本机存储</div></div>
     </aside>
     <main className="main">
-      {!opened && <div className="topbar">
+      {!reading && <div className="topbar">
         <span>工作空间 <span className="separator">/</span> <strong>{navigation.find((item) => item.id === page)?.label}</strong></span>
         <div className="account-menu">
           <span title={session.email}>{session.email}</span>
@@ -107,11 +115,24 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
         {logoutError && <p className="note-message note-error" role="alert">{logoutError}</p>}
         {page === 'overview' && <VideoWorkspace
           account={session.email} isAdmin={session.is_admin} initialUrl={videoUrl} initialType={templateId} initialSource={sourceNoteId}
+          batchUrls={batchUrls} onCourse={url => setView({ page: 'courses', videoUrl: url, courseId: url ? undefined : courseId })}
           onOpen={openNote} onHistory={() => setView({ page: 'notes', history: true })} onImport={() => setImportSource({})}
           onTemplates={(url, source) => setView({ page: 'templates', videoUrl: url, sourceNoteId: source })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
           onAsk={next => setView({ page: 'knowledge', scope: next })}
           opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
+        {page === 'courses' && <Suspense fallback={<p role="status">正在打开课程…</p>}>
+          {noteId && courseId ? <LessonReader key={lessonId ?? noteId} account={session.email}
+            courseId={courseId} lessonId={lessonId} noteId={noteId} blocked={noteBlock.busy}
+            onBlockChange={onBlockChange} onGenerate={startVideo} onBack={() => setView({ page, courseId })}
+            onJump={next => {
+              if (next.note_id && !noteBlock.busy && (!noteBlock.dirty || window.confirm('当前笔记有未保存的修改，确定放弃并切换课时吗？')))
+                setView({ page, courseId, noteId: next.note_id, lessonId: next.id })
+            }} /> : <CoursesPage account={session.email} initialCourseId={courseId} initialUrl={videoUrl}
+            onBlockChange={onBlockChange} onOpen={(noteId, courseId, lessonId) => setView({ page, courseId, noteId, lessonId })}
+            onGenerate={(batchUrls, courseId) => setView({ page: 'overview', courseId, batchUrls })}
+            onAsk={noteIds => setView({ page: 'knowledge', scope: { noteIds } })} />}
+        </Suspense>}
         {page === 'knowledge' && <Suspense fallback={<p role="status">正在打开知识库…</p>}>
           <KnowledgePage account={session.email} initialScope={scope} hidden={!!opened}
             onBlockChange={onBlockChange} onOpen={setOpened} onLibrary={() => navigate('notes')} />
@@ -121,7 +142,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
         </Suspense>}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id, sourceNoteId)} />}
-        {!opened && page !== 'knowledge' && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
+        {!reading && page !== 'knowledge' && <footer className="footer"><span>灵感笔记 · 让知识慢慢生长</span><span>MADE FOR CURIOUS MINDS ✳</span></footer>}
       </div>
     </main>
     {importSource && <TranscriptImport

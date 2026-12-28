@@ -15,6 +15,7 @@ from threading import Lock
 from app import bilibili, note_sources
 from app.database import connect
 from app.video_preferences import WritingStyle
+from app.video_selection import Selection
 
 HIT = "已复用系统缓存，笔记已保存"
 # The same transcript remains reusable after a change to the writing or layout rules.
@@ -73,8 +74,8 @@ class Snapshot:
     markdown: str | None
 
 
-def lookup(url: str, preset: str) -> Snapshot | None:
-    key = _key(url)
+def lookup(url: str, preset: str, variant: str = "") -> Snapshot | None:
+    key = _key(url) + variant
     with closing(connect()) as db:
         _ensure(db)
         row = db.execute(
@@ -89,16 +90,35 @@ def lookup(url: str, preset: str) -> Snapshot | None:
     return Snapshot(source, row["model"], row["markdown"])
 
 
-def remember_alias(db: sqlite3.Connection, submitted_url: str, canonical: str) -> None:
-    url = _key(canonical)
-    alias = _key(submitted_url)
+def matching(url: str, preset: str, options: Selection) -> Snapshot | None:
+    exact = lookup(url, preset, options.variant)
+    if exact or not options.ranges:
+        return exact
+    # Only the original public transcript may be sliced. Never return the full note
+    # or treat a partial transcript as the source for a different selection.
+    whole = lookup(url, preset, options.model_copy(update={"ranges": ()}).variant)
+    if not whole or options.ranges[-1][1] > whole.source.duration:
+        return None
+    try:
+        text = bilibili.slice_transcript(whole.source.transcript, options.ranges)
+    except bilibili.VideoError:
+        return None
+    if not text.strip():
+        return None
+    return Snapshot(whole.source.model_copy(update={"transcript": text, "selection": options.selection}), None, None)
+
+
+def remember_alias(db: sqlite3.Connection, submitted_url: str, canonical: str, variant: str = "") -> None:
+    url = _key(canonical) + variant
+    alias = _key(submitted_url) + variant
     if alias != url and not alias.startswith("https://www.bilibili.com/video/BV"):
         db.execute("INSERT OR IGNORE INTO system_video_aliases VALUES (?, ?)", (alias, url))
 
 
-def publish(db: sqlite3.Connection, source: note_sources.Source, preset: str, model: str, markdown: str) -> None:
+def publish(db: sqlite3.Connection, source: note_sources.Source, preset: str, model: str, markdown: str,
+            variant: str = "") -> None:
     _ensure(db)
-    url = _key(source.url)
+    url = _key(source.url) + variant
     if source.version or source.kind == "legacy" or (source.kind == "asr" and not source.precise):
         raise ValueError("Expected a public, unmodified transcript")
     db.execute("INSERT OR IGNORE INTO system_video_sources VALUES (?, ?)", (url, source.model_dump_json()))

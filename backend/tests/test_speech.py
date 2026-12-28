@@ -1,6 +1,7 @@
 """Offline audio processing and ASR protocol tests, using a generated DASH-like track."""
 
 import asyncio
+from array import array
 import base64
 from functools import partial
 import json
@@ -75,7 +76,96 @@ def timed(*sentences):
     return httpx.Response(200, json={"output": {"sentences": list(sentences)}})
 
 
-def test_personal_compatible_transcription_posts_only_mp3_and_uses_actual_offsets(monkeypatch, audio):
+def test_disjoint_clips_send_only_requested_audio_and_use_source_offsets(monkeypatch):
+    # Each second of this fragmented MP4 has a different frequency. Decode the actual
+    # submitted MP3s to verify the chosen intervals, not just their labels.
+    ffmpeg = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error"]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    source = subprocess.check_output([
+        *ffmpeg, "-f", "lavfi", "-i", "aevalsrc=0.125*sin(2*PI*(200+100*floor(t))*t):s=16000:d=6",
+        "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
+    ], creationflags=flags)
+    calls = mock_service(monkeypatch, httpx.Response(200, content=source),
+                         timed(sentence(100, "第一段")), timed(sentence(530, "第二段")))
+    progress = []
+    text = asyncio.run(transcribe(ranges=((1, 2), (4, 5)), precise=True, progress=progress))
+    assert text == "[00:00:01] 第一段\n[00:00:04] 第二段"
+    assert progress == [(1, 2), (2, 2)] and len(calls) == 3
+    for request, hz in zip(calls[1:], (300, 600), strict=True):
+        item = json.loads(request.content)["input"]["messages"][0]["content"][0]
+        audio = base64.b64decode(item["input_audio"]["data"].split(",", 1)[1], validate=True)
+        samples = array("h", subprocess.check_output([
+            *ffmpeg, "-f", "mp3", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1",
+        ], input=audio, creationflags=flags))
+        assert 15_900 <= len(samples) < 18_000
+        # Count positive crossings in the middle half second, avoiding codec padding.
+        crossings = sum(a <= 0 < b for a, b in zip(samples[4000:12000], samples[4001:12001]))
+        assert abs(2 * crossings - hz) <= 2
+
+
+def test_clipped_transcription_resumes_and_checks_offsets_before_sending(monkeypatch, audio):
+    monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 1)
+    ranges = ((1, 3), (4, 5))
+    saved = {}
+
+    async def remember(index, value):
+        saved[index] = value
+
+    mock_service(monkeypatch, httpx.Response(200, content=audio), timed(sentence(100, "开场")),
+                 timed(sentence(200, "过渡")), httpx.ReadTimeout("private-signature"))
+    with pytest.raises(speech.SpeechError, match="超时"):
+        asyncio.run(transcribe(precise=True, on_checkpoint=remember, ranges=ranges))
+    assert list(saved) == [1, 2]
+    progress = []
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio), timed(sentence(100, "结尾")))
+    text = asyncio.run(transcribe(precise=True, completed=saved, ranges=ranges, progress=progress))
+    assert text == "[00:00:01] 开场\n[00:00:02] 过渡\n[00:00:04] 结尾"
+    assert progress == [(3, 3)] and len(calls) == 2
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio))
+    with pytest.raises(speech.SpeechError, match="断点"):
+        asyncio.run(transcribe(precise=True, completed=saved, ranges=((0, 2), (4, 5))))
+    assert len(calls) == 1
+
+
+def test_short_selection_beyond_two_hour_mark_on_long_source(monkeypatch, tmp_path):
+    # Generate a small silent fragmented track with the real duration, avoiding
+    # large test assets while exercising FFmpeg beyond the whole-video limit.
+    track = tmp_path / "long.m4s"
+    subprocess.run([
+        imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-f", "lavfi",
+        "-i", "anullsrc=channel_layout=mono:sample_rate=8000:duration=7207",
+        "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", str(track),
+    ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    source = track.read_bytes()
+    track.unlink()
+    calls = mock_service(monkeypatch, httpx.Response(200, content=source),
+                         timed(sentence(0, "起点")), timed(sentence(1000, "远端")))
+    text = asyncio.run(transcribe(precise=True, ranges=((5, 6), (7201, 7206))))
+    assert text == "[00:00:05] 起点\n[02:00:02] 远端"
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("last", [(4, 10), (5, 6)])
+def test_incomplete_source_rejected_before_first_clipped_asr_call(monkeypatch, audio, last):
+    calls = mock_service(monkeypatch, httpx.Response(200, content=audio))
+    with pytest.raises(speech.SpeechError, match="音轨"):
+        asyncio.run(transcribe(ranges=((0, 1), last)))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("ranges", [((0, 7201),), ((-1, 2),), ((0, 2), (1, 3)), ((359999, 360000),)])
+def test_invalid_clip_selection_rejected_before_download(monkeypatch, ranges):
+    calls = mock_service(monkeypatch)
+    with pytest.raises(speech.SpeechError):
+        asyncio.run(transcribe(ranges=ranges))
+    assert not calls
+
+
+@pytest.mark.parametrize(("ranges", "expected"), [
+    ((), "[00:00:00] 起点\n[00:00:02] 起点\n[00:00:04] 起点"),
+    (((1, 2), (3, 5)), "[00:00:01] 起点\n[00:00:03] 起点"),
+])
+def test_personal_compatible_transcription_posts_only_mp3_and_uses_actual_offsets(monkeypatch, audio, ranges, expected):
     monkeypatch.setattr(speech, "_SEGMENT_SECONDS", 2)
     resolve = AsyncMock(side_effect=lambda url: url.copy_with(host="8.8.8.8"))
     monkeypatch.setattr(speech.model_http, "_pinned_url", resolve)
@@ -83,9 +173,9 @@ def test_personal_compatible_transcription_posts_only_mp3_and_uses_actual_offset
     calls = mock_service(monkeypatch, httpx.Response(200, content=audio),
                          *(httpx.Response(200, json=response) for _ in range(3)))
     base = "https://voice.example.org/v1/audio/transcriptions"
-    text = asyncio.run(transcribe(precise=True, base_url=base, model="test-speech"))
-    assert text == "[00:00:00] 起点\n[00:00:02] 起点\n[00:00:04] 起点"
-    assert len(calls) == 4 and "authorization" not in calls[0].headers
+    text = asyncio.run(transcribe(precise=True, base_url=base, model="test-speech", ranges=ranges))
+    assert text == expected
+    assert len(calls) == 1 + len(expected.splitlines()) and "authorization" not in calls[0].headers
     for request in calls[1:]:
         assert request.headers["Host"] == request.extensions["sni_hostname"] == "voice.example.org"
         assert str(request.url) == "https://8.8.8.8/v1/audio/transcriptions"

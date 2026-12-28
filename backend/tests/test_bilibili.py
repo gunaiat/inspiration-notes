@@ -202,6 +202,134 @@ def test_does_not_use_preview_audio(exchange):
         asyncio.run(bilibili.resolve(URL))
 
 
+def test_preview_tracks_and_pick_specific_language_after_url_signature_changes(exchange):
+    requests, replies = exchange
+    en = "//subtitle.bilibili.com/en?sign=private"
+    view = ok({**VIEW, "duration": 18_000})
+    tracks = ok({"subtitle": {"subtitles": [
+        {"lan": "en", "lan_doc": "English", "subtitle_url": en, "ai_type": 0},
+        {"lan": "ai-zh", "lan_doc": "中文", "subtitle_url": SUB},
+        {"lan": "unknown", "subtitle_url": "//example.org/other"},
+    ]}})
+    raw = {"body": [{"from": 8000 + i, "content": f"第 {i} 行"} for i in range(30)]}
+    replies.extend([view, tracks, raw, {"body": [{"from": 8105, "content": "Hello"}]}])
+    zh_track, en_track = asyncio.run(bilibili.caption_tracks(URL))
+    assert zh_track.automatic and zh_track.language == "中文" and len(zh_track.sample.splitlines()) == 6
+    assert not en_track.automatic and en_track.language == "English" and en_track.sample == "[02:15:05] Hello"
+    assert len(en_track.id) == 16 and en_track.id != zh_track.id
+    assert "private" not in repr(vars(en_track)) and len(requests) == 4
+    replies.extend([view, player(("en", en + "new"), ("ai-zh", SUB)),
+                    {"body": [{"from": 8105, "content": "Hello"}]}])
+    video = asyncio.run(bilibili.resolve(URL, source=en_track.id, ranges=((8100, 8200),)))
+    assert video.transcript == en_track.sample and str(requests[-1].url) == "https:" + en + "new"
+    assert video.duration == 18_000
+
+
+def test_missing_requested_track_never_falls_back_to_asr_or_a_different_track(exchange):
+    requests, replies = exchange
+    replies.extend([ok(VIEW), player(("zh", SUB))])
+    with pytest.raises(bilibili.VideoError, match="所选字幕"):
+        asyncio.run(bilibili.resolve(URL, source="a" * 16))
+    assert len(requests) == 2
+
+
+def test_auto_selection_checks_the_same_public_tracks_as_preview(exchange):
+    requests, replies = exchange
+    options = player(*[(f"lang{i}", SUB + str(i)) for i in range(4)])
+    for _ in range(2):
+        replies.extend([ok(VIEW), options, httpx.Response(404), httpx.Response(403), {"body": []},
+                        {"body": [{"from": 2, "content": "公开字幕"}]}])
+    track, = asyncio.run(bilibili.caption_tracks(URL))
+    video = asyncio.run(bilibili.resolve(URL))
+    assert track.sample == video.transcript == "[00:00:02] 公开字幕"
+    assert not any(r.url.path.endswith("/playurl") for r in requests)
+
+
+def test_forced_asr_skips_caption_requests_even_for_long_video_with_range(exchange):
+    requests, replies = exchange
+    replies.extend([ok({**VIEW, "duration": 18_000}), ok({"dash": {"audio": [{"baseUrl": AUDIO}]}})])
+    video = asyncio.run(bilibili.resolve(URL, source="asr", ranges=((9000, 9100),)))
+    assert video.audio_url == AUDIO and not video.transcript
+    assert [req.url.path for req in requests] == ["/x/web-interface/view", "/x/player/playurl"]
+
+
+def test_range_captions_match_cached_slices_and_keep_original_video_times(exchange):
+    _, replies = exchange
+    view = ok({**VIEW, "duration": 18_000})
+    raw = {"body": [{"from": 0, "content": "x" * 240_001},
+                    {"from": 1, "content": "开场"}, {"from": 8, "content": "忽略"},
+                    {"from": 9001.25, "content": "讲义"}, {"from": 9002, "content": "结束"}]}
+    for _ in range(2):
+        replies.extend([view, player(("zh", SUB)), raw])
+    ranges = ((1, 8), (9000, 9002))
+    track, = asyncio.run(bilibili.caption_tracks(URL, ranges=ranges))
+    result = asyncio.run(bilibili.resolve(URL, ranges=ranges))
+    text = "[00:00:01] 开场\n[02:30:01] 讲义"
+    assert track.sample == result.transcript == text
+    cached = f"[00:00:00] x\n{text}\n[02:30:02] 结束"
+    assert bilibili.slice_transcript(cached, ranges) == text
+    assert bilibili.slice_transcript(cached, ()) == cached
+    assert bilibili.slice_transcript(cached, ((3, 8),)) == ""
+
+
+def test_cached_selection_keeps_multiline_cues_only_until_the_next_timecode():
+    cached = "介绍\n[00:00:00] 课前\n其他\n[00:00:01] 第一行\n第二行\n[00:00:02] 结束\n片尾"
+    assert bilibili.slice_transcript(cached, ((1, 2),)) == "[00:00:01] 第一行\n第二行"
+
+
+@pytest.mark.parametrize("ranges", [
+    ((0, 7201),), ((1, 1),), ((0, 2), (1, 3)), ((4, 5), (1, 2)), ((0, 9001),),
+    ((0, 3601), (4000, 7600)), ((False, 10),), ((1.5, 2),), tuple((i, i + 1) for i in range(11)),
+])
+def test_invalid_ranges_stop_before_captions_or_audio(exchange, ranges):
+    exchange[1].append(ok({**VIEW, "duration": 9000}))
+    with pytest.raises(bilibili.VideoError):
+        asyncio.run(bilibili.resolve(URL, ranges=ranges))
+
+
+def test_course_catalog_prefers_public_season_and_skips_paid_or_invalid_episodes(exchange):
+    requests, replies = exchange
+    other = "BV1DACxzEEy1"
+    episode = {"title": "基础", "bvid": BVID, "page": {"page": 1, "duration": 61}}
+    series = {"title": "系列课程", "sections": [
+        {"episodes": [episode, {"bvid": "https://example.org", "title": "无效链接"}]},
+        {"episodes": [episode, {"arc": {"title": "进阶", "bvid": other}, "pages": [
+            {"page": 1, "part": "案例", "duration": 80}, {"page": 2, "part": "练习", "duration": 45},
+        ]}, {"bvid": "BV2DACxzEEy1", "arc": {"rights": {"pay": 1}}}]},
+    ]}
+    replies.append(ok({**VIEW, "ugc_season": series}))
+    title, parts = asyncio.run(bilibili.course_catalog(URL))
+    other_url = URL.replace(BVID, other)
+    assert title == "系列课程" and parts == (
+        bilibili.Part(1, "基础", 61, URL),
+        bilibili.Part(2, "进阶 · P1 案例", 80, other_url),
+        bilibili.Part(3, "进阶 · P2 练习", 45, other_url + "?p=2"),
+    )
+    assert len(requests) == 1
+
+
+def test_course_catalog_expands_all_pages_from_one_selected_part(exchange):
+    exchange[1].append(ok({**VIEW, "pages": [
+        {"cid": 42, "part": "入门", "duration": 61}, {"cid": 43, "part": "实践", "duration": 180},
+    ]}))
+    assert asyncio.run(bilibili.course_catalog(URL + "?p=2")) == (
+        "公开课", (bilibili.Part(1, "入门", 61, URL), bilibili.Part(2, "实践", 180, URL + "?p=2")),
+    )
+
+
+def test_course_catalog_includes_selected_part_when_season_lists_only_first_page(exchange):
+    episodes = [{"title": "入门", "bvid": BVID, "page": {"page": 1}},
+                {"title": "练习", "bvid": "BV1DACxzEEy1"}]
+    exchange[1].append(ok({
+        **VIEW, "ugc_season": {"title": "合集", "sections": [{"episodes": episodes}]},
+        "pages": [{"cid": 42, "part": "上", "duration": 61}, {"cid": 43, "part": "下", "duration": 180}],
+    }))
+    title, parts = asyncio.run(bilibili.course_catalog(URL + "?p=2"))
+    assert title == "合集" and len(parts) == 3
+    assert parts[1] == bilibili.Part(2, "入门 · P2 下", 180, URL + "?p=2")
+    assert parts[2].title == "练习"
+
+
 def test_cancelling_a_pending_request_closes_the_response(exchange):
     waiting = asyncio.Event()
 

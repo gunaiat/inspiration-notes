@@ -33,6 +33,7 @@ class Source(BaseModel):
     detail: str | None = None
     prompt_version: int | None = None
     timestamps: bool = False
+    selection: str = ""
 
 
 class Correction(BaseModel):
@@ -53,7 +54,7 @@ class Correction(BaseModel):
 
 def _ensure_table(db: sqlite3.Connection) -> None:
     columns = {row["name"] for row in db.execute("PRAGMA table_info(note_sources)")}
-    if {"precise", "version", "detail", "prompt_version", "timestamps"} <= columns:
+    if {"precise", "version", "detail", "prompt_version", "timestamps", "selection"} <= columns:
         return
     # Migrate under the same lock as the note insert. Never commit the caller's transaction.
     if not db.in_transaction:
@@ -72,7 +73,8 @@ def _ensure_table(db: sqlite3.Connection) -> None:
             version INTEGER NOT NULL DEFAULT 0,
             detail TEXT,
             prompt_version INTEGER,
-            timestamps INTEGER NOT NULL DEFAULT 0
+            timestamps INTEGER NOT NULL DEFAULT 0,
+            selection TEXT NOT NULL DEFAULT ''
         )"""
     )
     columns = {row["name"] for row in db.execute("PRAGMA table_info(note_sources)")}
@@ -86,12 +88,14 @@ def _ensure_table(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE note_sources ADD COLUMN prompt_version INTEGER")
     if "timestamps" not in columns:
         db.execute("ALTER TABLE note_sources ADD COLUMN timestamps INTEGER NOT NULL DEFAULT 0")
+    if "selection" not in columns:
+        db.execute("ALTER TABLE note_sources ADD COLUMN selection TEXT NOT NULL DEFAULT ''")
 
 
 def save(
     db: sqlite3.Connection, owner_id: str, note_id: str, video: bilibili.Video,
     transcript: str, kind: str, template_id: str, *, precise: bool = False,
-    detail: str | None = None, prompt_version: int | None = None, timestamps: bool = False,
+    detail: str | None = None, prompt_version: int | None = None, timestamps: bool = False, selection: str = "",
 ) -> None:
     """Insert in the caller's note transaction. Never retain temporary media URLs."""
     url = bilibili.validate_url(video.url)
@@ -100,10 +104,10 @@ def save(
     _ensure_table(db)
     result = db.execute(
         """INSERT INTO note_sources (note_id, owner_id, url, title, duration, transcript, kind, template_id, precise,
-           detail, prompt_version, timestamps)
-           SELECT id, owner_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM notes WHERE id=? AND owner_id=?""",
+           detail, prompt_version, timestamps, selection)
+           SELECT id, owner_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM notes WHERE id=? AND owner_id=?""",
         (url, video.title, video.duration, transcript, kind, template_id, precise and kind == "asr",
-         detail, prompt_version, timestamps, note_id, owner_id),
+         detail, prompt_version, timestamps, selection, note_id, owner_id),
     )
     if result.rowcount == 0:
         raise HTTPException(404, "Note not found")
@@ -136,7 +140,7 @@ def get(owner_id: str, note_id: str, *, include_transcript: bool = True) -> Sour
     with closing(notes._connect()) as db, db:
         _ensure_table(db)
         row = db.execute(
-            """SELECT s.url, s.title, s.duration, s.kind, s.template_id, s.precise, s.version, s.detail, s.prompt_version, s.timestamps,
+            """SELECT s.url, s.title, s.duration, s.kind, s.template_id, s.precise, s.version, s.detail, s.prompt_version, s.timestamps, s.selection,
                       CASE WHEN ? THEN s.transcript ELSE '' END AS transcript
                FROM note_sources s JOIN notes n ON n.id=s.note_id AND n.owner_id=s.owner_id
                WHERE s.note_id=? AND s.owner_id=?""",

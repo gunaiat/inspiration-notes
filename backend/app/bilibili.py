@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -10,6 +11,9 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 MAX_TRANSCRIPT_CHARS = 240_000
+_MAX_TRACKS = 8
+Ranges = tuple[tuple[int, int], ...]
+_CUE = re.compile(r"^\[([0-9]{2}):([0-5][0-9]):([0-5][0-9])\]")
 HEADERS = {"User-Agent": "InspirationNotes/0.1", "Referer": "https://www.bilibili.com/"}
 _API = "https://api.bilibili.com/x/"
 _VIDEO = "https://www.bilibili.com/video/"
@@ -53,6 +57,23 @@ class Part:
     title: str
     duration: int
     url: str
+
+
+@dataclass(frozen=True)
+class CaptionTrack:
+    """Only the public identifier, language and a short sample may leave the resolver."""
+    id: str
+    language: str
+    automatic: bool
+    sample: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class _Track:
+    id: str
+    language: str
+    automatic: bool
+    url: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -118,7 +139,7 @@ async def _expand(client: httpx.AsyncBaseTransport, url: str) -> str:
     raise VideoError("无法解析 B 站短链接，请粘贴视频详情页的完整链接。")
 
 
-async def _json(client: httpx.AsyncBaseTransport, url: str, **params) -> dict:
+async def _json(client: httpx.AsyncBaseTransport, url: str, *, limit: int = 2 * 1024 * 1024, **params) -> dict:
     async with aclosing(await _get(client, url, **params)) as response:
         if response.status_code in (412, 429):
             raise VideoError(_RESTRICTED)
@@ -128,7 +149,7 @@ async def _json(client: httpx.AsyncBaseTransport, url: str, **params) -> dict:
             raise VideoError(_INVALID)
         content = bytearray()
         async for block in response.aiter_bytes():
-            if len(content) + len(block) > 2 * 1024 * 1024:
+            if len(content) + len(block) > limit:
                 raise VideoError("B 站返回的内容过大，请分段导入字幕。")
             content.extend(block)
     data = json.loads(content)
@@ -149,7 +170,42 @@ async def _api(client: httpx.AsyncBaseTransport, endpoint: str, **params) -> dic
     return result["data"]
 
 
-def _transcript(track: dict, duration: int) -> str:
+def validate_ranges(ranges: Ranges, duration: int) -> None:
+    """Use ordered, disjoint half-open intervals in seconds on the source timeline."""
+    if len(ranges) > 10:
+        raise VideoError("最多选择 10 个时间区间。")
+    previous = total = 0
+    for start, end in ranges:
+        if type(start) is not int or type(end) is not int or not previous <= start < end <= min(duration, 359999):
+            raise VideoError("请检查时间区间，确保按顺序排列、没有重叠且在视频时长内。")
+        previous = end
+        total += end - start
+    if (total if ranges else duration) > 7200:
+        raise VideoError("单次生成最长 2 小时，请选择较短的时间区间或分 P。")
+
+
+def _selected(second: int, ranges: Ranges) -> bool:
+    return not ranges or any(start <= second < end for start, end in ranges)
+
+
+def slice_transcript(text: str, ranges: Ranges) -> str:
+    """Select by cue start, exactly as for freshly fetched subtitles, without rebasing."""
+    if not ranges:
+        return text
+    lines = []
+    selected = False
+    for line in text.splitlines():
+        match = _CUE.match(line)
+        if match:
+            h, m, s = map(int, match.groups())
+            selected = _selected(3600 * h + 60 * m + s, ranges)
+        # Older ASR results can have multiple lines in a single timed cue.
+        if selected:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _transcript(track: dict, duration: int, ranges: Ranges = (), *, preview: bool = False) -> str:
     cues = track.get("body")
     if not isinstance(cues, list):
         return ""
@@ -164,9 +220,16 @@ def _transcript(track: dict, duration: int) -> str:
         start = cue.get("from")
         if type(start) not in (float, int) or not 0 <= start <= duration:
             return ""
+        if not _selected(int(start), ranges):
+            continue
         minutes, seconds = divmod(int(start), 60)
         hours, minutes = divmod(minutes, 60)
         line = f"[{hours:02}:{minutes:02}:{seconds:02}] {text}"
+        if preview:
+            lines.append(line[:200])
+            if len(lines) == 6:
+                break
+            continue
         length += len(line) + bool(lines)
         if length > MAX_TRANSCRIPT_CHARS:
             raise VideoError(f"视频字幕超过 {MAX_TRANSCRIPT_CHARS:,} 字符，请分段导入字幕。")
@@ -175,19 +238,19 @@ def _transcript(track: dict, duration: int) -> str:
     return "\n".join(lines)
 
 
-async def _captions(client: httpx.AsyncBaseTransport, video: dict, cid: int, duration: int) -> str:
+async def _tracks(client: httpx.AsyncBaseTransport, video: dict, cid: int) -> list[_Track]:
     try:
         player = await _api(client, "player/v2", bvid=video["bvid"], cid=cid)
     except _Unavailable:
-        return ""
+        return []
     subtitle = player.get("subtitle") or {}
     if player.get("cid", cid) != cid or subtitle.get("need_login_subtitle"):
-        return ""
+        return []
     entries = subtitle.get("subtitles")
     # The view API may expose captions for the default part only.
     if not entries and video.get("cid") == cid:
         entries = (video.get("subtitle") or {}).get("list")
-    tracks = []
+    tracks = {}
     for track in entries or []:
         if not isinstance(track, dict) or not isinstance(track.get("subtitle_url"), str):
             continue
@@ -196,17 +259,57 @@ async def _captions(client: httpx.AsyncBaseTransport, video: dict, cid: int, dur
             url = "https:" + url
         if not _SUBTITLE.match(url) or _UNSAFE.search(url):
             continue
-        language = str(track.get("lan", "")).lower()
+        language = str(track.get("lan", "")).lower()[:32]
         chinese = language.removeprefix("ai-").startswith("zh")
-        automatic = language.startswith("ai-") or bool(track.get("ai_type"))
-        tracks.append((not chinese, automatic, url))
-    for _, _, url in sorted(tracks)[:3]:
-        try:
-            text = _transcript(await _json(client, url), duration)
-        except (_Unavailable, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
-            continue
+        automatic = language.startswith("ai-") or track.get("ai_type") not in (None, 0, "0", "")
+        label = _label(track.get("lan_doc")) or language.removeprefix("ai-") or "未标注语言"
+        # Never persist or return a signed URL. Its query often changes between preview and use.
+        key = track.get("id_str") or track.get("id") or url.partition("?")[0]
+        identity = f"{video['bvid']}:{cid}:{language}:{automatic}:{key}"
+        track_id = sha256(identity.encode()).hexdigest()[:16]
+        tracks[track_id] = (not chinese, _Track(track_id, label[:48], automatic, url))
+    return [item for _, item in sorted(tracks.values(), key=lambda t: (t[0], t[1].automatic))]
+
+
+async def _read_track(
+    client: httpx.AsyncBaseTransport, track: _Track, duration: int, ranges: Ranges, *, preview: bool = False,
+) -> str:
+    try:
+        # A short requested interval may belong to a much longer raw subtitle file.
+        data = await _json(client, track.url, limit=(8 if duration > 7200 else 2) * 1024 * 1024)
+        text = _transcript(data, duration, ranges, preview=preview)
+        text.encode("utf-8")
+        return text
+    except (_Unavailable, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
+        return ""
+
+
+async def caption_tracks(url: str, *, ranges: Ranges = ()) -> tuple[CaptionTrack, ...]:
+    """Probe a bounded set of public tracks. Never request audio or invoke a model."""
+    async with _transport(35) as client:
+        video, cid, duration, _, _ = await resolve_part(client, validate_url(url))
+        if ranges:
+            validate_ranges(ranges, duration)
+        available = []
+        for track in (await _tracks(client, video, cid))[:_MAX_TRACKS]:
+            sample = await _read_track(client, track, duration, ranges, preview=True)
+            if sample:
+                available.append(CaptionTrack(track.id, track.language, track.automatic, sample))
+        return tuple(available)
+
+
+async def _captions(
+    client: httpx.AsyncBaseTransport, video: dict, cid: int, duration: int, source: str, ranges: Ranges,
+) -> str:
+    tracks = await _tracks(client, video, cid)
+    if source != "auto":
+        tracks = [track for track in tracks if track.id == source]
+    for track in tracks[:_MAX_TRACKS]:
+        text = await _read_track(client, track, duration, ranges)
         if text:
             return text
+    if source != "auto":
+        raise VideoError("所选字幕不可用或在指定区间内没有内容，请重新预览字幕或选择语音转写。")
     return ""
 
 
@@ -263,12 +366,10 @@ async def resolve_part(client: httpx.AsyncBaseTransport, url: str) -> tuple[dict
     return video, cid, duration, title, canonical
 
 
-async def _resolve(client: httpx.AsyncBaseTransport, url: str) -> Video:
+async def _resolve(client: httpx.AsyncBaseTransport, url: str, source: str, ranges: Ranges) -> Video:
     video, cid, duration, title, canonical = await resolve_part(client, url)
-    # Previews still list long parts so the user can choose a shorter one.
-    if duration > 7200:
-        raise VideoError("该视频分 P 超过 2 小时，请选择较短的分 P 或分段导入字幕。")
-    transcript = await _captions(client, video, cid, duration)
+    validate_ranges(ranges, duration)
+    transcript = "" if source == "asr" else await _captions(client, video, cid, duration, source, ranges)
     if transcript:
         return Video(title, canonical, duration, transcript=transcript)
     playback = await _api(client, "player/playurl", bvid=video["bvid"], cid=cid, qn=16, fnval=16)
@@ -288,13 +389,13 @@ async def _transport(timeout: int):
         raise VideoError(_INVALID) from None
 
 
-async def resolve(url: str) -> Video:
+async def resolve(url: str, *, source: str = "auto", ranges: Ranges = ()) -> Video:
     try:
         clean = validate_url(url)
     except ValueError as exc:
         raise VideoError(str(exc)) from None
     async with _transport(40) as client:
-        return await _resolve(client, clean)
+        return await _resolve(client, clean, source, ranges)
 
 
 def _cover(value: object) -> str:
@@ -312,6 +413,81 @@ def _label(value: object) -> str:
     return text
 
 
+def _pages(data: dict, base: str, title: str) -> dict[int, Part]:
+    parts = {}
+    for i, page in enumerate(data.get("pages") or [data], 1):
+        if not isinstance(page, dict):
+            continue
+        number, duration, cid = page.get("page", i), page.get("duration"), page.get("cid")
+        if (type(number) is not int or not 1 <= number <= 999999 or number in parts
+                or type(duration) is not int or duration <= 0 or type(cid) is not int or cid <= 0):
+            continue
+        link = base if number == 1 else f"{base}?p={number}"
+        parts[number] = Part(number, _label(page.get("part")) or title, duration, link)
+    return parts
+
+
+def _season_parts(season: dict, current: dict) -> tuple[Part, ...]:
+    """Use the public episode order, constructing links only from validated BV and P numbers."""
+    lessons = {}
+    for section in season.get("sections") or []:
+        if not isinstance(section, dict):
+            continue
+        for episode in section.get("episodes") or []:
+            if not isinstance(episode, dict):
+                continue
+            arc = episode.get("arc") or {}
+            if not isinstance(arc, dict):
+                continue
+            bvid = episode.get("bvid") or arc.get("bvid")
+            if not isinstance(bvid, str) or not re.fullmatch(_BVID, bvid):
+                continue
+            rights = arc.get("rights") or {}
+            if not isinstance(rights, dict) or any(rights.get(k) for k in ("pay", "ugc_pay", "ugc_pay_preview", "arc_pay")):
+                continue
+            name = _label(episode.get("title")) or _label(arc.get("title")) or bvid
+            pages = episode.get("pages") or [episode.get("page") or {}]
+            # A collection entry may only describe the first part. For the
+            # requested video the view response also supplies all other pages.
+            if bvid == current["bvid"] and len(current.get("pages") or []) > 1:
+                pages = current["pages"]
+            if not isinstance(pages, list):
+                continue
+            for i, page in enumerate(pages, 1):
+                if not isinstance(page, dict):
+                    continue
+                number = page.get("page", i)
+                if type(number) is not int or not 1 <= number <= 999999:
+                    continue
+                url = f"{_VIDEO}{bvid}/" + (f"?p={number}" if number > 1 else "")
+                if url in lessons:
+                    continue
+                title = name
+                if len(pages) > 1:
+                    title = f"{name} · P{number} {_label(page.get('part'))}".strip()[:300]
+                duration = page.get("duration") or arc.get("duration") or episode.get("duration")
+                seconds = duration if type(duration) is int and 0 < duration <= 359999 else 0
+                lessons[url] = Part(len(lessons) + 1, title, seconds, url)
+    return tuple(lessons.values())
+
+
+async def course_catalog(url: str) -> tuple[str, tuple[Part, ...]]:
+    """Resolve one public video to its collection, falling back to its own pages."""
+    async with _transport(12) as client:
+        data, _, _, _, canonical = await resolve_part(client, validate_url(url))
+        title = _label(data["title"]) or data["bvid"]
+        base = canonical.partition("?")[0]
+        season = data.get("ugc_season")
+        if isinstance(season, dict):
+            parts = _season_parts(season, data)
+            if any(p.url.partition("?")[0] == base for p in parts):
+                return _label(season.get("title")) or title, parts
+        pages = _pages(data, base, title)
+        if not pages:
+            raise VideoError(_INVALID)
+        return title, tuple(pages.values())
+
+
 async def metadata(url: str) -> tuple[Metadata, int]:
     """Fetch only the public view endpoint and an optional short link redirect."""
     async with _transport(8) as client:
@@ -320,14 +496,7 @@ async def metadata(url: str) -> tuple[Metadata, int]:
         selected = int(query.removeprefix("p=")) if query else 1
         title = _label(data["title"]) or data["bvid"]
         author = _label((data.get("owner") or {}).get("name"))
-        parts = {}
-        for i, page in enumerate(data.get("pages") or [data], 1):
-            number, duration, cid = page.get("page", i), page.get("duration"), page.get("cid")
-            if (type(number) is not int or not 1 <= number <= 999999 or number in parts
-                    or type(duration) is not int or duration <= 0 or type(cid) is not int or cid <= 0):
-                continue
-            link = base if number == 1 else f"{base}?p={number}"
-            parts[number] = Part(number, _label(page.get("part")) or title, duration, link)
+        parts = _pages(data, base, title)
         if selected not in parts:
             raise VideoError(_INVALID)
         aid = str(data.get("aid"))
