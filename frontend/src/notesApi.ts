@@ -14,6 +14,7 @@ export interface NoteInput {
 }
 
 export interface VideoSource {
+  selection?: string
   title: string
   url: string
   transcript: string

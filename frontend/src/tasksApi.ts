@@ -1,4 +1,5 @@
 import type { Preferences, WritingStyle } from './generationPreferences.js'
+import type { Segment } from './videoSelection.js'
 
 export const taskStatusNames = {
   awaiting_integration: '已收藏',
@@ -36,12 +37,24 @@ export interface GenerateTaskInput {
   template: string
   instructions: string
   source_note_id?: string
+  source_mode?: string
+  ranges?: Segment[]
+  glossary?: string
+  expected_source_version?: number
+  fresh_audio?: boolean
   model_mode?: 'default' | 'system' | 'personal'
   detail?: Preferences['detail']
   prompt_version?: 1 | 2 | 3
   writing?: WritingStyle
   cache_mode?: 'auto' | 'only' | 'refresh'
 }
+
+export interface TranscriptChoices {
+  tracks: { id: string; language: string; automatic: boolean; sample: string }[]
+  saved: { note_id: string; title: string; kind: 'captions' | 'asr'; version: number; sample: string }[]
+  error: string
+}
+export interface Dictionary { glossary: string; revision: number }
 
 export interface VideoPreview {
   url: string
@@ -141,6 +154,9 @@ async function request<T>(account: string, path: string, options: RequestInit, v
       if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
       if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
       if (details?.detail === 'Source unavailable') throw new Error('原文不可用或分 P 不匹配，请核对原笔记或选择重新解析。')
+      if (details?.detail === 'Empty selection') throw new Error('所选范围内没有字幕，请调整时间或重新转写。')
+      if (details?.detail === 'Source changed') throw new Error('所选原文已被修改，请重新检测并选择原文。')
+      if (details?.detail === 'Dictionary changed') throw new Error('词典已在其他页面更新，请重新读取后再保存。')
       if (details?.detail === 'Cache unavailable') throw new Error('缓存已不可用，本次未扣额度。请重新检查后再试。')
       throw new Error('任务正在处理或状态已变化，请刷新任务记录。')
     }
@@ -152,7 +168,25 @@ async function request<T>(account: string, path: string, options: RequestInit, v
   return value
 }
 
+function dictionary(data: unknown): data is Dictionary {
+  const d = data as Dictionary
+  return !!d && typeof d.glossary === 'string' && Number.isInteger(d.revision)
+}
+
 export const tasksApi = {
+  tracks: (account: string, url: string, ranges: Segment[], signal: AbortSignal) =>
+    request(account, '/tracks', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, ranges }),
+    }, (data): data is TranscriptChoices => {
+      const d = data as TranscriptChoices
+      return !!d && Array.isArray(d.tracks) && Array.isArray(d.saved) && typeof d.error === 'string'
+    }),
+  glossary: (account: string, signal?: AbortSignal) =>
+    request(account, '/glossary', { method: 'GET', signal }, dictionary),
+  saveGlossary: (account: string, input: Dictionary) =>
+    request(account, '/glossary', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    }, dictionary),
   async list(account: string, signal?: AbortSignal) {
     const items = await request(account, '', { method: 'GET', signal }, (data): data is Task[] => Array.isArray(data) && data.every(isTask))
     // Older servers kept placeholder tasks after deleting a note.
@@ -160,17 +194,17 @@ export const tasksApi = {
   },
   get: (account: string, id: string, signal?: AbortSignal) =>
     request(account, '/' + encodeURIComponent(id), { method: 'GET', signal }, isTask),
-  preview: (account: string, { url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing }: GenerateTaskInput, modelVersion: number, signal: AbortSignal) =>
+  preview: (account: string, { url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing, source_mode, ranges }: GenerateTaskInput, modelVersion: number, signal: AbortSignal) =>
     request(account, '/preview', {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing, source_mode, ranges }),
     }, isPreview),
-  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio }),
     }, isTask),
   resume: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),
