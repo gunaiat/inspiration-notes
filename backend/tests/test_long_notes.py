@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from app import bailian, bilibili, long_notes, user_models
+from app.video_preferences import WritingStyle
 
 
 CONFIG = user_models.ModelConfig("private-test-key", "test-model", "https://example.org/v1", 3)
@@ -19,7 +20,7 @@ SOURCE = FIRST + SECOND
 
 @pytest.fixture
 def run_note(monkeypatch):
-    def run(replies, *, text=SOURCE, note_type="课程笔记", brief=False, progress=None):
+    def run(replies, *, text=SOURCE, note_type="课程笔记", brief=False, progress=None, style=None):
         async def stream(**kwargs):
             content, usage = next(events)
             yield {"type": "delta", "text": content[:4]}
@@ -33,10 +34,21 @@ def run_note(monkeypatch):
         run.usage = AsyncMock()
         return asyncio.run(long_notes.generate(
             text, config=CONFIG, template=TEMPLATE, instructions=REQUIREMENTS, note_type=note_type, brief=brief,
-            progress=run.progress, record_usage=run.usage,
+            progress=run.progress, record_usage=run.usage, style=style,
         ))
 
     return run
+
+
+def test_v3_long_overview_places_the_conclusion_after_chapters(run_note):
+    chapters = [("# 分支\n分支要点。", USAGE), ("# 合并\n合并要点。", USAGE)]
+    overview = "# 总标题\n## 摘要\n摘要内容。\n## 课后自测\n思考题。\n## 总结\n总结内容。"
+    result = run_note([*chapters, (overview, USAGE)], style=WritingStyle())
+    assert result.startswith("# 总标题\n\n## 摘要")
+    assert result.index("## 分支") < result.index("## 合并") < result.index("## 课后自测") < result.index("## 总结")
+    result = run_note([*chapters, ("# 仅标题", USAGE)], style=WritingStyle(summary=False, conclusion=False))
+    assert result.startswith("# 仅标题\n\n## 分支") and result.endswith("合并要点。")
+    assert "省略结尾总结" in bailian.stream.call_args.kwargs["instructions"]
 
 
 def test_short_input_keeps_original_call_and_separates_blocks(run_note):

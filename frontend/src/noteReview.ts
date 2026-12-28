@@ -1,4 +1,4 @@
-export const detailNames = { concise: '简洁', standard: '标准', deep: '深入' } as const
+export const detailNames = { concise: '简洁', standard: '标准', detailed: '详细', deep: '深入' } as const
 
 interface Finding {
   kind: '数据' | '术语' | '案例'

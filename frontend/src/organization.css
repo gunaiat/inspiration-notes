@@ -102,3 +102,4 @@
   .library-list.as-cards li { padding: 12px; }
   .organize-dialog { padding: 18px; }
 }
+.library-meta .library-primary { color: #865c20; background: #fcf3dd; padding: 2px 7px; border-radius: 6px; font-size: 12px; }

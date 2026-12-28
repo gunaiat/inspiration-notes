@@ -103,6 +103,7 @@
 
 .quote-actions {
   position: fixed; transform: translateX(-50%); z-index: 20;
+  width: max-content; max-width: 98vw; white-space: nowrap; overflow-x: auto;
   display: flex; padding: 4px; background: #234b3a;
   border-radius: 10px; box-shadow: 0 6px 20px #1734232e;
 }

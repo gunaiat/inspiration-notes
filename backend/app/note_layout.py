@@ -1,8 +1,10 @@
 """Presentation rules for generated video notes. Never applied to stored user edits."""
 
+from collections import Counter
 import re
 
 from app import bailian
+from app.video_preferences import WritingStyle
 
 
 # A subtitle marker may be echoed with full-width punctuation or as a Markdown link.
@@ -75,7 +77,9 @@ def _comparison(lines: list[str]) -> list[str]:
     return table
 
 
-def format_note(markdown: str, *, chapter: int | None = None) -> str:
+def format_note(
+    markdown: str, *, chapter: int | None = None, pivot: bool = True, allow_title: bool = False,
+) -> str:
     """Separate blocks for Markdown readers and strip playback cues outside code."""
     result: list[str] = []
     fence = ""
@@ -104,7 +108,7 @@ def format_note(markdown: str, *, chapter: int | None = None) -> str:
             kind = "list"
         else:
             kind = "text"
-        if previous == "list" and kind != "list" and compare and not line.startswith((" ", "\t")):
+        if pivot and previous == "list" and kind != "list" and compare and not line.startswith((" ", "\t")):
             result[start:] = _comparison(result[start:])
         if heading:
             compare = bool(re.search(r"对比|比较|区别|差异|选型", heading[2]))
@@ -123,8 +127,72 @@ def format_note(markdown: str, *, chapter: int | None = None) -> str:
             result.append(line)
         previous = kind
     output = "\n".join(result).strip()
-    if not output or (_HEADING.fullmatch(output) and "\n" not in output):
+    if not output or (not allow_title and _HEADING.fullmatch(output) and "\n" not in output):
         raise bailian.GenerationError("模型未返回笔记内容，请重试。")
     if chapter and not output.startswith("## "):
         return f"## 第 {chapter} 章\n\n{output}"
     return output
+
+
+_PHRASE = re.compile(r"(?=([\u3400-\u9fff]{4}))|([a-zA-Z][a-zA-Z0-9_]{3,})")
+_CUE = re.compile(r"^(\[[0-9]{2}:[0-5][0-9]:[0-5][0-9]\])\s+(.+)$", re.M)
+
+
+def _phrases(text: str) -> set[str]:
+    return {(m[1] or m[2]).casefold() for m in _PHRASE.finditer(text)}
+
+
+def _cue_index(transcript: str) -> dict[str, str]:
+    """Only a phrase unique to one timestamp can suggest a playback position."""
+    locations: dict[str, str] = {}
+    for match in _CUE.finditer(transcript):
+        for phrase in _phrases(match[2]):
+            if locations.setdefault(phrase, match[1]) != match[1]:
+                locations[phrase] = ""
+    return locations
+
+
+def _section_cue(title: str, excerpt: str, locations: dict[str, str]) -> str:
+    if not locations or re.match(r"^(?:摘要|总结|自测|课后|参考答案|目录|思考题)", title):
+        return ""
+    # Prefer a direct heading match, otherwise require two matches in the opening paragraph.
+    for text, minimum in ((title, 1), (excerpt, 2)):
+        counts = Counter(locations[p] for p in _phrases(text) if locations.get(p)).most_common(2)
+        if counts and counts[0][1] >= minimum and (len(counts) == 1 or counts[0][1] > counts[1][1]):
+            return " " + counts[0][0]
+    return ""
+
+
+def finish_layout(note: str, transcript: str, style: WritingStyle) -> str:
+    """V3 repairs only unambiguous structural issues, never fills missing facts."""
+    locations = _cue_index(transcript) if style.timestamps else {}
+    lines = note.splitlines()
+    result: list[str] = []
+    fence, last_depth = "", 1
+    for i, line in enumerate(lines):
+        marker = _FENCE.match(line)
+        if marker or fence:
+            if not fence:
+                fence = marker[1]
+            elif marker and marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = ""
+        elif heading := _HEADING.fullmatch(line):
+            if i or len(heading[1]) > 1:
+                last_depth = max(2, min(last_depth + 1, len(heading[1])))
+                line = "#" * last_depth + " " + heading[2]
+                if last_depth == 2 and locations:
+                    lead = lines[i + 2][:300] if i + 2 < len(lines) and not lines[i + 2].startswith("#") else ""
+                    line += _section_cue(heading[2], lead, locations)
+        elif line.startswith("|") and line.endswith("|") and i and lines[i - 1].startswith("|"):
+            # Extend short separator dashes only where they match the whole header row.
+            cells = [col.strip() for col in line[1:-1].split("|")]
+            if (len(cells) >= 2 and line.count("|") == lines[i - 1].count("|")
+                    and all(re.fullmatch(r":?-+:?", cell) for cell in cells)):
+                line = "| " + " | ".join(re.sub(r"-+", "---", c) for c in cells) + " |"
+        elif (len(line) >= 32 and line[0].isalpha() and "|" not in line and not line.endswith(("：", ":")) and len(result) >= 2
+              and (len(result) == 2 or not result[-3])
+              and not result[-1] and line == result[-2] and (i + 1 == len(lines) or not lines[i + 1])):
+            result.pop()
+            continue
+        result.append(line)
+    return "\n".join(result)

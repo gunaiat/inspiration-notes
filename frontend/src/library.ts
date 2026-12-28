@@ -21,7 +21,7 @@ export function formatDate(value: string) {
 
 export function confirmNoteDeletion(note: Note, dirty = false) {
   const warning = dirty ? '未保存的修改也会丢失。' : ''
-  return window.confirm(`确定永久删除《${note.title}》（${formatDate(note.updated_at)}）吗？\n这篇笔记的原文、关联任务和引用它的知识库对话也会删除。${warning}此操作无法撤销。`)
+  return window.confirm(`确定永久删除《${note.title}》（${formatDate(note.updated_at)}）吗？\n这篇笔记的历史版本、原文、关联任务和使用它的知识库对话也会删除。${warning}此操作无法撤销。`)
 }
 
 export async function deleteSavedNote(account: string, note: Note) {
@@ -94,7 +94,8 @@ export function groupVersions(rows: Entry[], group: boolean) {
       if (/^[1-9]\d*$/.test(part)) key = match[1] + ':' + part
     }
     const existing = versions.get(key)
-    if (existing) existing.push(row)
+    if (existing && row.meta?.primary) existing.unshift(row)
+    else if (existing) existing.push(row)
     else versions.set(key, [row])
   }
   return Array.from(versions.values())

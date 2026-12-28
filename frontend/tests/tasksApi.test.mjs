@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { generationLink, isRunning, tasksApi } from '../build/tests/tasksApi.js'
 import { notesApi } from '../build/tests/notesApi.js'
+import { defaults, preferencesApi } from '../build/tests/generationPreferences.js'
 
 const account = 'alice@example.com'
 const input = {
@@ -32,6 +33,33 @@ const page = { part: 2, title: '第二集', duration: 708, url: input.url }
 const preview = {
   ...page, author: '作者', cover: '', parts: [page], notes: [], offline: false, cache: 'full', cache_model: 'demo',
 }
+
+test('V3 preferences are scoped to the account, version checked and shared by preview and generation', async t => {
+  const signal = new AbortController().signal
+  const inputPrefs = { ...defaults, detail: 'detailed', writing: { ...defaults.writing, tables: 'avoid', layout: 'textbook' } }
+  const saved = { ...inputPrefs, revision: 1 }
+  const requests = mockFetch(t, Response.json(defaults), Response.json(saved),
+    Response.json({ detail: 'Preferences changed' }, { status: 409 }),
+    Response.json({ ...saved, writing: { ...saved.writing, timestamps: 'false' } }),
+    Response.json(preview), Response.json(task))
+  assert.deepEqual(await preferencesApi.get(account, signal), defaults)
+  assert.deepEqual(await preferencesApi.save(account, inputPrefs), saved)
+  assert.equal(requests[0].url, '/api/video-preferences')
+  assert.equal(requests[1].method, 'PUT')
+  assert.deepEqual(JSON.parse(requests[1].body), inputPrefs)
+  await assert.rejects(preferencesApi.save(account, inputPrefs), /其他页面/)
+  await assert.rejects(preferencesApi.get(account, signal), /偏好/)
+  const options = { ...input, prompt_version: 3, ...saved }
+  await tasksApi.preview(account, options, 12, signal)
+  await tasksApi.generate(account, options, 12)
+  for (const request of requests.slice(-2)) {
+    const body = JSON.parse(request.body)
+    assert.deepEqual(body.writing, inputPrefs.writing)
+    assert.equal(body.prompt_version, 3)
+    assert.equal(body.detail, 'detailed')
+    assert.ok(!('revision' in body))
+  }
+})
 
 test('preview and generation share the model version, part, prompt and detail without implicit paid retries', async t => {
   const options = { ...input, url: 'https://b23.tv/abc', instructions: '', model_mode: 'system', detail: 'deep', prompt_version: 2 }
