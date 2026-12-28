@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from app.admin import router as admin_router
 from app.ai import router as ai_router
 from app.auth import router as auth_router
+from app.courses import router as courses_router
+from app.courses_summary import router as course_summary_router
 from app.knowledge import router as knowledge_router
 from app.note_chat import router as chat_router
 from app.note_edit import router as edit_router
@@ -32,6 +34,8 @@ app.include_router(versions_router)
 app.include_router(admin_router)
 app.include_router(ai_router)
 app.include_router(auth_router)
+app.include_router(courses_router)
+app.include_router(course_summary_router)
 app.include_router(knowledge_router)
 app.include_router(organization_router)
 app.include_router(notes_router)
