@@ -14,11 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, speech, tasks, timestamps, user_models
-from app import organization, video_cache, video_checkpoints as checkpoints
+from app import note_versions, organization, video_cache, video_checkpoints as checkpoints
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
 from app.note_layout import format_note
+from app.video_preferences import Depth, WritingStyle
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -36,8 +37,10 @@ class VideoInput(BaseModel):
     instructions: str = Field(default="", max_length=2_000, repr=False)
     model_mode: user_models.VideoMode = "default"
     cache_mode: Literal["auto", "only", "refresh"] = "auto"
-    detail: Literal["standard", "concise", "deep"] = "standard"
-    prompt_version: Literal[1, 2] = 1
+    detail: Depth = "standard"
+    # Old clients omitted this field when requesting V1. The workspace sends V3 explicitly.
+    prompt_version: Literal[1, 2, 3] = 1
+    writing: WritingStyle | None = None
     allow_asr: bool = True
     precise_asr: bool = True
     # Accept old clients and encrypted checkpoints. Never fetch the video stream.
@@ -48,6 +51,10 @@ class VideoInput(BaseModel):
     @classmethod
     def validate_url(cls, value: str) -> str:
         return bilibili.validate_url(value)
+
+    @property
+    def style(self) -> WritingStyle | None:
+        return (self.writing or WritingStyle()) if self.prompt_version == 3 else None
 
 
 class _Request(BaseModel):
@@ -64,7 +71,7 @@ def preset_for(p: VideoInput, config: user_models.ModelConfig, recognizer: user_
     if (config.base_url or recognizer.personal_asr or p.source_note_id or p.instructions
             or not p.allow_asr or not p.precise_asr):
         return None
-    return video_cache.preset_key(p.template_id, p.note_type, p.template, p.detail, p.prompt_version)
+    return video_cache.preset_key(p.template_id, p.note_type, p.template, p.detail, p.prompt_version, p.style)
 
 
 @dataclass(repr=False)
@@ -289,7 +296,8 @@ def _save(
             organization.assign_folder(db, owner, saved.id, destination[0])
         video = bilibili.Video(source.title, source.url, source.duration)
         note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
-                          precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version)
+                          precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version,
+                          timestamps=bool(work.payload.style and work.payload.style.timestamps))
         if preset := work.preset:
             if not cached_model:
                 video_cache.publish(db, source, preset, model, markdown)
@@ -300,6 +308,7 @@ def _save(
             "UPDATE tasks SET status='completed', message=?, note_id=?, model=? WHERE id=? AND owner_id=?",
             (message, saved.id, model, task_id, owner),
         )
+        note_versions.record_generation(db, owner, saved.id, task_id, cached=bool(cached_model))
 
 
 async def _process(owner: str, task_id: str, work: _Work) -> None:
@@ -400,16 +409,20 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
         )
     if not work.source or (work.preset and not work.chapters and not work.final):
         await run_in_threadpool(checkpoints.store, owner, task_id, "source", source.model_dump_json())
-    markdown = format_note(work.final) if work.final is not None else None
+    # A finished V3 checkpoint already contains validated local timestamps and layout repairs.
+    markdown = work.final
+    if markdown is not None and payload.style is None:
+        markdown = format_note(markdown)
     if markdown is None:
         if not charged:
             await run_in_threadpool(checkpoints.charge, owner, task_id)
         markdown = await long_notes.generate(
             text, config=config, template=payload.template, instructions=long_notes.writing_instructions(
                 payload.instructions, payload.detail, payload.prompt_version, brief=payload.template_id == "brief",
+                style=payload.style,
             ),
             note_type=payload.note_type, brief=payload.template_id == "brief", progress=generating, record_usage=collect,
-            completed=work.chapters, on_chapter=chapter, concise=payload.detail == "concise",
+            completed=work.chapters, on_chapter=chapter, concise=payload.detail == "concise", style=payload.style,
         )
         await run_in_threadpool(checkpoints.store, owner, task_id, "final", markdown)
     await run_in_threadpool(_save, owner, task_id, source, markdown, work)

@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.background import BackgroundTask
 
-from app import note_sources, notes
+from app import note_versions, notes
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -168,19 +168,23 @@ def folders(owner: Owner) -> list[dict]:
 @router.get("")
 def organization(owner: Owner) -> dict:
     with closing(notes._connect()) as db, db:
-        note_sources._ensure_table(db)
+        note_versions.ensure(db)
         ensure(db)
         if not db.in_transaction:
             db.execute("BEGIN")
         items = []
         for row in db.execute(
             """SELECT n.id, i.folder_id, i.tags, i.pinned, i.favorite, i.revision,
-                      s.url, s.template_id, s.detail, s.prompt_version
+                      coalesce(s.url, g.url, p.url) AS url, coalesce(s.template_id,g.template_id) AS template_id,
+                      s.detail, s.prompt_version, p.note_id AS primary_id
                FROM notes n LEFT JOIN library_items i ON i.note_id=n.id
                LEFT JOIN note_sources s ON s.note_id=n.id AND s.owner_id=n.owner_id
-               WHERE n.owner_id=? AND (i.note_id IS NOT NULL OR s.note_id IS NOT NULL)""", (owner,)
+               LEFT JOIN note_generation g ON g.note_id=n.id
+               LEFT JOIN note_primary p ON p.note_id=n.id AND p.owner_id=n.owner_id
+               WHERE n.owner_id=? AND coalesce(i.note_id,s.note_id,g.note_id,p.note_id) IS NOT NULL""", (owner,)
         ):
             item = dict(row)
+            item["primary"] = item.pop("primary_id") is not None
             item.update(tags=json.loads(row["tags"] or "[]"), favorite=bool(row["favorite"]),
                         pinned=bool(row["pinned"]), revision=row["revision"] or 0)
             items.append(item)

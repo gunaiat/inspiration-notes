@@ -138,15 +138,25 @@ def get_note(note_id: str, owner_id: str = Depends(require_user)) -> Note:
 @router.put("/{note_id}", response_model=Note, response_model_exclude_none=True)
 def update_note(note_id: str, payload: NoteUpdate, owner_id: str = Depends(require_user)) -> Note:
     with closing(_connect()) as connection, connection:
-        existing = _get_note(connection, note_id, owner_id)
-        cursor = connection.execute(
-            "UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND updated_at = ?",
-            (payload.title, payload.content, timestamps.next_timestamp(existing.updated_at), note_id, owner_id, payload.expected_updated_at),
-        )
-        if cursor.rowcount == 0:
-            _get_note(connection, note_id, owner_id)  # Distinguish deletion from a conflicting edit.
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
-        return _get_note(connection, note_id, owner_id)
+        connection.execute("BEGIN IMMEDIATE")
+        return update_saved(connection, owner_id, note_id, payload)
+
+
+def update_saved(connection: sqlite3.Connection, owner_id: str, note_id: str, payload: NoteUpdate) -> Note:
+    """Edits and restores share one locked snapshot and optimistic version check."""
+    from app import note_versions
+
+    existing = _get_note(connection, note_id, owner_id)
+    if existing.updated_at != payload.expected_updated_at:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Note has changed since it was loaded")
+    if (existing.title, existing.content) == (payload.title, payload.content):
+        return existing
+    note_versions.remember(connection, existing, payload)
+    connection.execute(
+        "UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+        (payload.title, payload.content, timestamps.next_timestamp(existing.updated_at), note_id, owner_id),
+    )
+    return _get_note(connection, note_id, owner_id)
 
 
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)

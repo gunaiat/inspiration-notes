@@ -39,26 +39,45 @@ def offline(monkeypatch):
     monkeypatch.setattr(bailian, "stream", Mock(side_effect=draft))
 
 
-def latest(alice):
-    response = alice.get(API, headers=ALICE)
+def latest(client, headers=ALICE):
+    response = client.get(API, headers=headers)
     assert response.is_success, response.text
     return response.json()
 
 
-def wait_for(alice, states):
+def wait_for(client, states, headers=ALICE):
     deadline = monotonic() + 6
     while monotonic() < deadline:
-        batch = latest(alice)
+        batch = latest(client, headers)
         if [i["status"] for i in batch["items"]] == states and batch["id"] not in video_batches._drivers:
             return batch
         sleep(0.03)
-    pytest.fail(str(latest(alice)))
+    pytest.fail(str(latest(client, headers)))
 
 
 def start(alice, payload=PLAN):
     response = alice.post(API, json=payload, headers=ALICE)
     assert response.status_code == 202, response.text
     return API + "/" + response.json()["id"]
+
+
+def test_v3_batch_preview_and_queue_use_the_same_frozen_preferences(clients):
+    alice, bob, _ = clients
+    options = {**OPTIONS, "prompt_version": 3, "writing": {"tables": "avoid", "layout": "compact"}}
+    assert bob.post(API, headers=BOB, json={**PLAN, "options": options}).status_code == 202
+    wait_for(bob, ["completed", "completed"], BOB)
+    assert all("尽量不用表格" in call.kwargs["instructions"] for call in bailian.stream.call_args_list)
+    assert alice.post("/api/tasks/preview", headers=ALICE, json=options).json()["cache"] == "full"
+    assert all(p["free"] for p in alice.post(API + "/preview", headers=ALICE, json=options).json())
+    changed = {**options, "writing": {"tables": "prefer", "layout": "compact"}}
+    assert alice.post("/api/tasks/preview", headers=ALICE, json=changed).json()["cache"] == "source"
+    assert not any(p["free"] for p in alice.post(API + "/preview", headers=ALICE, json=changed).json())
+    free = {**PLAN, "items": [{**item, "free": True} for item in ITEMS]}
+    assert alice.post(API, headers=ALICE, json={**free, "options": changed}).status_code == 409
+    start(alice, {**free, "options": options})
+    wait_for(alice, ["completed", "completed"])
+    assert alice.get("/api/ai/status").json()["calls"] == 0
+    assert bailian.stream.call_count == 2
 
 
 def test_batch_part_preview_cache_account_and_folder(clients):
