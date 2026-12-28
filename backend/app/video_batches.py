@@ -61,7 +61,7 @@ def _catalog(db: sqlite3.Connection, owner: str, urls: list[str], preset: str | 
                   CASE WHEN s.url IS NULL AND t.url IS NULL THEN substr(n.content, 1, 100) END prefix
            FROM notes n LEFT JOIN note_sources s ON n.id=s.note_id AND n.owner_id=s.owner_id
            LEFT JOIN tasks t ON n.id=t.note_id AND n.owner_id=t.owner_id AND s.note_id IS NULL
-           WHERE n.owner_id=?""", (owner,),
+           WHERE n.owner_id=? AND coalesce(s.selection,'')=''""", (owner,),
     ):
         url = row["url"]
         if not url:
@@ -103,6 +103,8 @@ def _plan(owner: str, info: bilibili.Metadata, selected: int, preset: str | None
 
 @router.post("/preview")
 async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version) -> list[dict]:
+    if payload.source_note_id or payload.variant:
+        raise HTTPException(422, "指定原文或区间请使用单个视频模式。")
     config, asr = await run_in_threadpool(user_models.video_configuration, owner, payload.model_mode, expected_version=version)
     preset = video_jobs.preset_for(payload, config, asr)
     try:
@@ -121,7 +123,7 @@ async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version
 def _create(owner: str, payload: BatchInput, version: int) -> str:
     urls = [item.url for item in payload.items]
     options = payload.options
-    if len(set(urls)) != len(urls) or options.source_note_id or options.cache_mode != "auto":
+    if len(set(urls)) != len(urls) or options.source_note_id or options.cache_mode != "auto" or options.variant:
         raise HTTPException(422, "请去除重复的分 P，并直接使用视频链接。")
     config, asr = user_models.video_configuration(owner, options.model_mode, expected_version=version)
     preset = video_jobs.preset_for(options, config, asr)

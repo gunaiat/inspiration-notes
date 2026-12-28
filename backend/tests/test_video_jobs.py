@@ -615,6 +615,120 @@ STANDARD = {
 }
 
 
+def test_slice_reuses_full_public_transcript_but_keeps_independent_result_and_source(clients, monkeypatch):
+    from app import video_preview
+
+    alice, bob, _ = clients
+    monkeypatch.setattr(video_preview, "_recent", {})
+    info = bilibili.Metadata("课程", "作者", "", (bilibili.Part(2, "课程", 240, CANONICAL),))
+    monkeypatch.setattr(bilibili, "metadata", AsyncMock(return_value=(info, 2)))
+    bilibili.resolve.return_value = AUDIO
+    full = finished(alice, submit(alice))
+    assert full["status"] == "completed"
+    intervals = [[90, 120], [180, 215]]
+
+    def preview(**overrides):
+        return bob.post("/api/tasks/preview", headers=BOB, json={**STANDARD, **overrides}).json()["cache"]
+
+    assert preview(ranges=intervals) == "source"
+    assert preview(source_mode="asr", ranges=intervals) == "none"
+    assert preview(ranges=[[10, 50]]) == "none"
+    partial = finished(bob, submit(bob, BOB, ranges=intervals))
+    assert partial["status"] == "completed" and partial["message"] != video_cache.HIT
+    assert preview(ranges=intervals) == preview() == "full"
+    assert preview(ranges=[[180, 214]]) == "source"
+    reused = finished(alice, submit(alice, ranges=intervals, cache_mode="only"))
+    assert reused["message"] == video_cache.HIT
+    saved = alice.get("/api/notes/" + reused["note_id"] + "/source", headers=ALICE).json()
+    assert saved["transcript"] == "[00:03:00] 第二段" and saved["duration"] == 240
+    assert saved["selection"] == "[[90,120],[180,215]]"
+    assert alice.get("/api/notes/" + full["note_id"] + "/source", headers=ALICE).json()["transcript"] == TRANSCRIPT
+    bilibili.resolve.assert_awaited_once()
+    speech.transcribe.assert_awaited_once()
+    assert bailian.stream.call_count == 2
+
+
+def test_track_and_speech_choices_do_not_cross_cache_and_private_glossary_is_isolated(clients):
+    alice, bob, _ = clients
+    track = "abcd0123456789ab"
+    task = finished(alice, submit(alice, source_mode=track, ranges=[[1, 4]]))
+    assert task["status"] == "completed"
+    bilibili.resolve.assert_awaited_once_with(CANONICAL, source=track, ranges=((1, 4),))
+    for extra in ({}, {"source_mode": track}, {"source_mode": "asr", "ranges": [[1, 4]]},
+                  {"source_mode": track, "ranges": [[1, 4]], "glossary": "a=b"}):
+        assert bob.post(GENERATE, headers=BOB, json={**STANDARD, "cache_mode": "only", **extra}).status_code == 409
+    assert finished(bob, submit(bob, BOB, source_mode=track, ranges=[[1, 4]], cache_mode="only"))["message"] == video_cache.HIT
+    bilibili.resolve.return_value = AUDIO
+    assert finished(alice, submit(alice, source_mode="asr", ranges=[[0, 5]]))["status"] == "completed"
+    assert speech.transcribe.call_args.kwargs["ranges"] == ((0, 5),)
+    assert bilibili.resolve.call_args.kwargs["source"] == "asr"
+    rules = "私人字幕=GitHub\n私人=测试\nGitHub=不可重复替换\n00=不能改时间"
+    private = finished(alice, submit(alice, source_note_id=task["note_id"], glossary=rules))
+    source = alice.get("/api/notes/" + private["note_id"] + "/source", headers=ALICE).json()
+    assert source["transcript"] == "[00:00:03] GitHub" and source["selection"] == "[[1,4]]"
+    assert alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()["transcript"] == CAPTIONS.transcript
+    assert bob.post(GENERATE, headers=BOB, json={**STANDARD, "source_note_id": task["note_id"]}).status_code == 404
+    fresh = finished(alice, submit(alice, source_mode="asr", fresh_audio=True, ranges=[[0, 5]]))
+    assert fresh["message"] != video_cache.HIT and fresh["status"] == "completed"
+    assert speech.transcribe.await_count == 2
+    with closing(connect()) as db:
+        assert all("GitHub" not in r[0] for r in db.execute("SELECT source FROM system_video_sources"))
+
+
+def test_preview_tracks_saved_by_owner_dictionary_and_reject_bad_selections(clients, monkeypatch):
+    alice, bob, guest = clients
+    monkeypatch.setattr(bilibili, "caption_tracks", AsyncMock(return_value=(
+        bilibili.CaptionTrack("a" * 16, "中文", True, "字幕示例"),)))
+    url = "/api/tasks/tracks"
+    params = {"url": CANONICAL, "ranges": [[2, 4]]}
+    assert guest.post(url, headers=ALICE, json=params).status_code == 401
+    assert alice.post(url, headers=BOB, json=params).status_code == 409
+    assert bob.post(url, headers=BOB, json=params).json()["tracks"][0]["sample"] == "字幕示例"
+    bilibili.caption_tracks.assert_awaited_once_with(CANONICAL, ranges=((2, 4),))
+    for invalid in ({"ranges": [[2, 2]]}, {"ranges": [[1, 4], [3, 6]]}, {"ranges": [[0, 7201]]},
+                    {"ranges": [[False, 42]]}, {"ranges": [[1.3, 45]]}, {"ranges": [[1, 360000]]},
+                    {"source_mode": "https://example.org"}, {"glossary": "bad"}, {"glossary": "a=b\na=c"}):
+        assert alice.post(GENERATE, headers=ALICE, json={**STANDARD, **invalid}).status_code == 422
+    endpoint = "/api/tasks/glossary"
+    update = {"glossary": "给特=Git", "revision": 0}
+    assert alice.put(endpoint, headers=ALICE, json=update).json()["revision"] == 1
+    assert alice.put(endpoint, headers=ALICE, json=update).status_code == 409
+    assert bob.get(endpoint, headers=BOB).json() == {"glossary": "", "revision": 0}
+    assert alice.get(endpoint, headers=ALICE).json()["glossary"] == update["glossary"]
+    assert alice.get(STATUS).json()["calls"] == 0
+    note_id = finished(alice, submit(alice))["note_id"]
+    saved = alice.post(url, headers=ALICE, json=params).json()["saved"]
+    assert saved[0]["note_id"] == note_id and saved[0]["sample"] == CAPTIONS.transcript
+    assert not bob.post(url, headers=BOB, json=params).json()["saved"]
+    assert saved[0]["version"] == 0
+    assert alice.post(GENERATE, headers=ALICE, json={
+        **STANDARD, "source_note_id": note_id, "expected_source_version": 1,
+    }).status_code == 409
+    reused = finished(alice, submit(alice, source_note_id=note_id, expected_source_version=0, ranges=params["ranges"]))
+    assert reused["status"] == "completed"
+    assert alice.post(GENERATE, headers=ALICE, json={
+        **STANDARD, "source_note_id": note_id, "ranges": [[15, 35]],
+    }).status_code == 409
+    bilibili.resolve.assert_awaited_once()
+
+
+def test_reuse_p1_alias_but_not_coarse_audio_in_clips(clients, monkeypatch):
+    alice = clients[0]
+    url = CANONICAL.partition("?")[0]
+    bilibili.resolve.return_value = bilibili.Video("P1", url + "?p=1", 240, audio_url=AUDIO.audio_url)
+    monkeypatch.setattr(bilibili, "caption_tracks", AsyncMock(return_value=()))
+    note_id = finished(alice, submit(alice, url=url + "?p=1", precise_asr=False))["note_id"]
+    saved = alice.post("/api/tasks/tracks", headers=ALICE, json={"url": url}).json()["saved"]
+    assert saved[0]["note_id"] == note_id
+    subset = {"url": url, "ranges": [[0, 5]]}
+    assert not alice.post("/api/tasks/tracks", headers=ALICE, json=subset).json()["saved"]
+    assert alice.post(GENERATE, headers=ALICE, json={
+        **STANDARD, **subset, "source_note_id": note_id,
+    }).status_code == 409
+    assert finished(alice, submit(alice, source_note_id=note_id, url=url))["status"] == "completed"
+    speech.transcribe.assert_awaited_once()
+
+
 def test_v3_resume_uses_frozen_layout_after_account_preferences_change(clients):
     alice = clients[0]
     original = bailian.stream.side_effect
