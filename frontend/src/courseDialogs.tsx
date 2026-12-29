@@ -107,7 +107,7 @@ export function CourseEditor({ account, course, action, initialUrl = '', close, 
   async function save() {
     if (busy) return
     const url = fromLink ? extractVideoLink(link) : undefined
-    if (fromLink && (!url || !supportedLink(url))) return setError('请粘贴一条 B 站公开视频链接、分享文本或 BV 号。')
+    if (fromLink && (!url || !supportedLink(url))) return setError('请粘贴一条支持的公开视频链接、分享文本或 BV 号。')
     if (!fromLink && !title.trim()) return setError('请填写课程名称。')
     if (Array.from(title.trim()).length > 200) return setError('课程名称最多 200 字。')
     setBusy(true)
@@ -133,10 +133,10 @@ export function CourseEditor({ account, course, action, initialUrl = '', close, 
           <button type="button" aria-pressed={!fromLink} onClick={() => { setFromLink(false); setError('') }}>从已有笔记创建</button>
         </div>}
         {fromLink && <>
-          <label htmlFor="course-link">B 站视频链接</label>
+          <label htmlFor="course-link">公开视频链接</label>
           <input id="course-link" value={link} onChange={e => setLink(e.target.value)} maxLength={2048}
-            placeholder="粘贴多分 P 视频、合集中的视频链接或 BV 号" autoFocus />
-          <p className="course-hint">自动解析公开目录，并匹配已有笔记的主版本。这里只创建课程，不调用 AI。</p>
+            placeholder="粘贴 B 站、YouTube、抖音、小红书或西瓜视频链接" autoFocus />
+          <p className="course-hint">B 站支持分 P 和公开合集，其他平台按单课时导入。自动匹配已有笔记，不调用 AI。</p>
         </>}
         {(!course || edit) && <>
           <label htmlFor="course-name">课程名称{fromLink && <span>选填</span>}</label>

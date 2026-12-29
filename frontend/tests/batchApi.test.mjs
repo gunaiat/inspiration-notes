@@ -24,6 +24,16 @@ test('an overlapping preview merges selected parts without charging duplicates o
   assert.equal(pending({ items: [{ status: 'cancelled' }, { status: 'failed' }] }), false)
 })
 
+test('a mixed-platform queue preserves distinct YouTube queries and excludes private files', () => {
+  const first = 'https://www.youtube.com/watch?v=abcdefgh_12'
+  const next = first.replace('12', '34')
+  const urls = [url, first, next, 'https://v.douyin.com/abc/', 'https://xhslink.com/a/def', 'https://www.ixigua.com/12345/']
+  const batch = batchLinks([...urls, first, 'local-media://' + 'a'.repeat(64)].join('\n'))
+  assert.deepEqual(batch, { urls, invalid: [8] })
+  const parts = mergeParts([urls.map(url => ({ ...source, url })), [{ ...source, url: first }]])
+  assert.deepEqual(parts.map(p => p.url), urls)
+})
+
 test('batch requests preserve the expected account and lock free choices to previewed URLs', async t => {
   const batch = { id: 'a/b', paused: false, items: [{ ...source, id: 't1', status: 'queued' }] }
   const calls = []

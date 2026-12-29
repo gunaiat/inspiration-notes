@@ -5,6 +5,7 @@ import type { AiStatus } from './aiApi'
 import { taskStatusNames, type GenerateTaskInput } from './tasksApi'
 import { organizationApi, folderOptions, type Folder } from './organizationApi'
 import { formatTime } from './videoTimeline'
+import { platformName, publicPlatforms } from './videoLink'
 import './batch.css'
 
 const message = (err: unknown) => err instanceof Error ? err.message : '暂时无法处理，请稍后重试。'
@@ -113,7 +114,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
     if (!canStart || !status) return
     const target = folderOptions(folders).find(f => f.id === folder)?.path ?? '未分类'
     const generation = paid ? '由 ' + model + ' 新生成 ' + paid + ' 篇，最多扣 ' + paid + ' 次额度。长视频可能多次调用服务商。' : '本次不扣额度。'
-    const warning = selected.some(p => p.existing) ? '\n已勾选有笔记的分 P，将额外保存新副本。' : ''
+    const warning = selected.some(p => p.existing) ? '\n已勾选有笔记的视频，将额外保存新副本。' : ''
     if (!window.confirm('确认将 ' + selected.length + ' 篇「' + note_type + '」保存到「' + target + '」？\n免费缓存 ' + free + ' 篇。' + generation + warning)) return
     onBusy(true)
     setCreating(true)
@@ -136,23 +137,23 @@ export function BatchPlanner({ account, initial, options, status, model, configu
         <label className="video-label" htmlFor="batch-links">批量视频链接</label>
         <button type="button" className="text-button" onClick={() => { setText(''); setChecked(new Set()); previous.current = '' }}>清空</button>
       </div>
-      <textarea id="batch-links" value={text} rows={3} maxLength={64000} placeholder={'每行粘贴一个 B 站链接、分享文本或 BV 号\n同一视频支持选择多个分 P'}
+      <textarea id="batch-links" value={text} rows={3} maxLength={64000} placeholder={'每行粘贴一个视频链接、分享文本或 BV 号\n可混合添加' + publicPlatforms.join('、') + '的公开视频'}
         onChange={event => setText(event.target.value)} />
       <div className="batch-line batch-help">
         <span>{waiting ? '正在解析 ' + done + ' / ' + links.urls.length : '最多 30 个链接，每批可生成 100 篇。解析不扣额度。'}</span>
         {!!text && <button type="button" className="text-button" disabled={waiting} onClick={() => setRetry(n => n + 1)}>重新解析</button>}
       </div>
-      {!!links.invalid.length && <p className="auth-error">请检查第 {links.invalid.slice(0, 10).join('、')} 行，支持 B 站视频链接或 BV 号。</p>}
+      {!!links.invalid.length && <p className="auth-error">请检查第 {links.invalid.slice(0, 10).join('、')} 行，支持{publicPlatforms.join('、')}的公开视频链接。</p>}
       {links.urls.length > 30 && <p className="auth-error">超过 30 个链接，请分批添加。</p>}
       {errors.map(e => <p key={e} className="auth-error">{e}</p>)}
       {!!parts.length && <div className="batch-parts" aria-busy={!ready}>
         <div className="batch-line">
-          <strong>已选 {selected.length} / {parts.length} 个分 P</strong>
+          <strong>已选 {selected.length} / {parts.length} 项</strong>
           <label><input type="checkbox" checked={skip} onChange={e => setSkip(e.target.checked)} />跳过已有笔记</label>
           <div>{(['all', 'invert', 'none'] as const).map(mode =>
             <button className="text-button" type="button" key={mode} disabled={!ready} onClick={() => choose(mode)}>{{all:'全选',invert:'反选',none:'全不选'}[mode]}</button>)}</div>
         </div>
-        <div className="batch-rows" role="group" aria-label="批量选择分 P">
+        <div className="batch-rows" role="group" aria-label="批量选择视频和分 P">
           {parts.map(p => <label key={p.url} className="batch-row">
             <input type="checkbox" checked={checked.has(p.url) && allowed(p, skip)} disabled={!ready || !allowed(p, skip)} onChange={event => {
               const copy = new Set(checked)
@@ -160,7 +161,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
               else copy.delete(p.url)
               setChecked(copy)
             }} />
-            <span title={p.title}>{p.title}</span>
+            <span title={p.title}><span className="batch-platform">{platformName(p.url)}</span>{p.title}</span>
             <time>{p.duration ? formatTime(p.duration) : '—'}</time>
             <small data-free={p.free}>{p.duration > 7200 ? '超 2 小时' : p.existing && skip ? '已有笔记' : p.free ? '免费缓存' : '新生成'}</small>
           </label>)}
@@ -177,9 +178,9 @@ export function BatchPlanner({ account, initial, options, status, model, configu
     </fieldset>
     <div className="video-submit">
       <div>
-        <strong>{ready ? '已选 ' + selected.length + ' 篇 · 免费缓存 ' + free + ' 篇 · 新生成 ' + paid + ' 篇' : '选择分 P 后查看预计用量'}</strong>
+        <strong>{ready ? '已选 ' + selected.length + ' 篇 · 免费缓存 ' + free + ' 篇 · 新生成 ' + paid + ' 篇' : '勾选视频后查看预计用量'}</strong>
         <p>{tooMany ? '单批最多 100 篇，请减少勾选数量。' : insufficient ? '额度不足，请减少勾选数量。'
-          : paid && !configured ? '生成新笔记需要先配置模型。' : ready ? '预计消耗 ' + paid + ' 次额度，后台逐篇处理。' : '解析后会自动合并重复分 P。'}
+          : paid && !configured ? '生成新笔记需要先配置模型。' : ready ? '预计消耗 ' + paid + ' 次额度，后台逐篇处理。' : '解析后会自动合并重复视频和分 P。'}
           <a href="/?page=models" target="_blank" rel="noopener">模型设置 ↗</a></p>
       </div>
       <button type="button" className="note-primary" disabled={!canStart} onClick={() => void start()}>{creating ? '正在加入…' : '加入生成队列'}</button>
@@ -267,7 +268,8 @@ export function BatchQueue({ account, batch, changed, onOpen, visible, onRefresh
     {show && <div className="batch-rows">
       {batch.items.map((i, index) => <div key={i.id} className="batch-row">
         <time>{index + 1}</time>
-        <span title={i.title}>{i.title || i.url}</span>
+        <span title={i.title}><span className="batch-platform">{platformName(i.url)}</span>{i.title || i.url}
+          {i.model && <span className="note-model">{i.model}</span>}</span>
         <small>{i.status === 'queued' ? i.free ? '排队 · 免费' : '排队中' : i.status === 'failed' ? i.message : taskStatusNames[i.status]}</small>
         {i.note_id && <button className="text-button" onClick={() => onOpen(i.note_id!)}>打开笔记</button>}
       </div>)}

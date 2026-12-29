@@ -1,6 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, noteExcerpt } from '../build/tests/library.js'
+import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, groupVersions, noteExcerpt } from '../build/tests/library.js'
+
+test('private file identifiers stay out of titles, and versions group by source and video ID', () => {
+  const file = 'local-media://' + 'a'.repeat(64)
+  const tasks = [{ id: 'f', url: file, status: 'paused' }]
+  const rows = buildLibrary([], tasks)
+  assert.equal(rows[0].title, '音视频文件')
+  assert.deepEqual(filterLibrary(rows, 'paused', '本地文件'), rows)
+  assert.deepEqual(filterLibrary(rows, 'active', ''), [])
+  const first = 'https://www.youtube.com/watch?v=AAAAAAAAAAA'
+  const second = 'https://www.youtube.com/watch?v=BBBBBBBBBBB'
+  const versions = [file, first, second, first, file].map((url, index) => ({
+    id: String(index), note: { id: String(index) }, meta: { url },
+  }))
+  assert.deepEqual(groupVersions(versions, true).map(group => group.length), [2, 2, 1])
+})
 
 test('list excerpts omit the video source and common Markdown syntax, keeping timestamps', () => {
   const text = '视频来源：<https://www.bilibili.com/video/BV1DACxzEEy1/>\n\n## 行前准备\n- **目的地** [00:01:00]\n> [地图](https://example.com)'
