@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import bilibili, note_sources, notes, video_cache
+from app import media, note_sources, notes, video_cache
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -101,12 +101,12 @@ def source_url(url: str | None, content: str) -> str | None:
             return None
         url = match[1]
     try:
-        canonical = bilibili.validate_url(url)
+        canonical = media.validate_url(url)
     except ValueError:
         return None
     if canonical.startswith("https://www.bilibili.com/video/"):
         return canonical.removesuffix("?p=1")
-    return None
+    return None if canonical.startswith("https://b23.tv/") else canonical
 
 
 def remember(db: sqlite3.Connection, old: notes.Note, new: notes.NoteInput) -> None:

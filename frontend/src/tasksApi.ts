@@ -9,6 +9,30 @@ export const taskStatusNames = {
   completed: '已完成',
   failed: '生成失败',
   cancelled: '已取消',
+  paused: '已暂停',
+}
+
+export const stageNames = {
+  resolve: '解析来源', download: '下载媒体', split: '提取音轨',
+  transcribe: '语音转写', write: '撰写笔记', merge: '整合章节', save: '保存笔记',
+}
+
+export interface Stage {
+  stage: keyof typeof stageNames
+  seconds: number
+  done?: number
+  total?: number
+}
+
+export function stageProgress(stage: Stage, live: boolean) {
+  const { done, total, seconds } = stage
+  if (done == null) return {}
+  const unit = (n: number) => stage.stage === 'download' ? (n / 1048576).toFixed(1) + ' MiB' : n + ' 段'
+  if (!total || done > total) return { count: unit(done) }
+  const percent = Math.floor(100 * done / total)
+  const remaining = live && seconds >= 3 && done > 0 && done < total
+    ? Math.ceil(seconds * (total - done) / done) : undefined
+  return { count: unit(done) + ' / ' + unit(total), percent, remaining }
 }
 
 export interface Task {
@@ -28,6 +52,11 @@ export interface Task {
   usage_incomplete?: boolean
   completed_asr?: number
   completed_chapters?: number
+  stages?: Stage[]
+  asr_model?: string
+  error_code?: string
+  needs_file?: boolean
+  batch?: boolean
 }
 
 export interface GenerateTaskInput {
@@ -126,10 +155,12 @@ function isTask(value: unknown): value is Task {
   const item = value as Record<string, unknown>
   return typeof item.id === 'string' && typeof item.url === 'string' && typeof item.created_at === 'string'
     && typeof item.status === 'string' && Object.hasOwn(taskStatusNames, item.status)
-    && ['resumable', 'usage_incomplete'].every((key) => item[key] == null || typeof item[key] === 'boolean')
+    && ['resumable', 'usage_incomplete', 'needs_file', 'batch'].every((key) => item[key] == null || typeof item[key] === 'boolean')
+    && (item.stages == null || Array.isArray(item.stages) && item.stages.every(s => s && Object.hasOwn(stageNames, s.stage)
+      && Number.isInteger(s.seconds) && s.seconds >= 0 && [s.done, s.total].every(n => n == null || Number.isInteger(n) && n >= 0)))
     && ['elapsed_seconds', 'total_tokens', 'completed_asr', 'completed_chapters']
       .every((key) => item[key] == null || typeof item[key] === 'number' && item[key] >= 0)
-    && ['title', 'model', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
+    && ['title', 'model', 'asr_model', 'error_code', 'note_type', 'template_id', 'note_id', 'message'].every((key) => item[key] == null || typeof item[key] === 'string')
 }
 
 async function request<T>(account: string, path: string, options: RequestInit, valid: (value: unknown) => value is T): Promise<T> {
@@ -152,6 +183,8 @@ async function request<T>(account: string, path: string, options: RequestInit, v
     if (response.status === 409) {
       const details = await response.json().catch(() => null)
       if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
+      if (details?.detail === 'Local media unavailable') throw new Error('临时文件已清理或过期，请重新导入。')
+      if (details?.detail === 'Local media busy') throw new Error('文件正在使用，请等待当前任务完成。')
       if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
       if (details?.detail === 'Source unavailable') throw new Error('原文不可用或分 P 不匹配，请核对原笔记或选择重新解析。')
       if (details?.detail === 'Empty selection') throw new Error('所选范围内没有字幕，请调整时间或重新转写。')
@@ -206,6 +239,8 @@ export const tasksApi = {
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
       body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio }),
     }, isTask),
+  pause: (account: string, id: string) =>
+    request(account, '/' + encodeURIComponent(id) + '/pause', { method: 'POST' }, isTask),
   resume: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),
   cancel: (account: string, id: string) =>

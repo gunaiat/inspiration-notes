@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { generationLink, isRunning, tasksApi } from '../build/tests/tasksApi.js'
+import { generationLink, isRunning, stageProgress, tasksApi } from '../build/tests/tasksApi.js'
 import { notesApi } from '../build/tests/notesApi.js'
 import { defaults, preferencesApi } from '../build/tests/generationPreferences.js'
 
@@ -30,6 +30,28 @@ function mockFetch(t, ...responses) {
 }
 
 const page = { part: 2, title: '第二集', duration: 708, url: input.url }
+
+test('pause preserves the account and progress and never resubmits the job', async t => {
+  const stages = [{ stage: 'transcribe', seconds: 12, done: 2, total: 6 }]
+  const paused = { ...task, stages, status: 'paused', needs_file: true, resumable: true }
+  const calls = mockFetch(t, Response.json(paused), Response.json({ ...paused, stages: [{ stage: 'other', seconds: 2 }] }))
+  assert.deepEqual(await tasksApi.pause(account, task.id), paused)
+  assert.equal(isRunning(paused), false)
+  assert.equal(calls[0].url, '/api/tasks/a%2Fb/pause')
+  assert.equal(calls[0].method, 'POST')
+  assert.equal(calls.length, 1)
+  await assert.rejects(tasksApi.get(account, task.id), /数据无效/)
+})
+
+test('stage estimates require live, measurable work', () => {
+  const stage = { stage: 'write', seconds: 20, done: 2, total: 5 }
+  assert.deepEqual(stageProgress(stage, true), { count: '2 段 / 5 段', percent: 40, remaining: 30 })
+  assert.equal(stageProgress(stage, false).remaining, undefined)
+  assert.equal(stageProgress({ ...stage, done: 0 }, true).remaining, undefined)
+  assert.equal(stageProgress({ ...stage, seconds: 1 }, true).remaining, undefined)
+  assert.deepEqual(stageProgress({ stage: 'download', seconds: 5, done: 1048576 }, true), { count: '1.0 MiB' })
+  assert.deepEqual(stageProgress({ stage: 'resolve', seconds: 2 }, true), {})
+})
 const preview = {
   ...page, author: '作者', cover: '', parts: [page], notes: [], offline: false, cache: 'full', cache_model: 'demo',
 }

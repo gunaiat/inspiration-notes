@@ -8,6 +8,7 @@ from app.auth import router as auth_router
 from app.courses import router as courses_router
 from app.courses_summary import router as course_summary_router
 from app.knowledge import router as knowledge_router
+from app.local_media import router as local_media_router
 from app.note_chat import router as chat_router
 from app.note_edit import router as edit_router
 from app.note_sources import router as sources_router
@@ -25,6 +26,7 @@ from app.video_preview import router as preview_router
 
 app = FastAPI(title="灵感笔记 API", version="0.1.0", lifespan=lifespan)
 app.include_router(video_router)
+app.include_router(local_media_router)
 app.include_router(preferences_router)
 app.include_router(batches_router)
 app.include_router(preview_router)

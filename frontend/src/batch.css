@@ -19,6 +19,8 @@
 .batch-parts .batch-row { cursor: pointer; }
 .batch-parts .batch-row:has(input:disabled) { cursor: default; color: #87948b; }
 .batch-row > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.batch-platform { display: inline-block; color: #44644d; background: #edf4ee; border-radius: 5px; margin-right: 7px; padding: 2px 6px; font-size: 12px; }
+.batch-row .note-model { margin-left: 7px; vertical-align: middle; }
 .batch-row time, .batch-row small { color: #708678; font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-row small { max-width: 38%; border-radius: 6px; padding: 3px 8px; background: #f5f6f3; }
 .batch-row [data-free=true] { background: #ecf5eb; color: #3a7250; }

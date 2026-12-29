@@ -37,6 +37,9 @@ coverage/
 *.sqlite3-journal
 *.sqlite3-wal
 *.sqlite3-shm
+*.sqlite3.media/
+*.sqlite.media/
+*.db.media/
 uploads/
 data/
 

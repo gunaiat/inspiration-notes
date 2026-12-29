@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from app import ai_usage, bilibili, note_sources, notes, organization, tasks, timestamps, user_models
-from app import video_cache, video_checkpoints, video_jobs, video_preview
+from app import media, platforms, video_cache, video_checkpoints, video_jobs, video_preview
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -38,10 +38,7 @@ class Item(BaseModel):
     @field_validator("url")
     @classmethod
     def canonical(cls, value: str) -> str:
-        url = bilibili.validate_url(value)
-        if not url.startswith("https://www.bilibili.com/video/BV"):
-            raise ValueError
-        return url.removesuffix("?p=1")
+        return media.resolved(value, public_only=True).removesuffix("?p=1")
 
 
 class BatchInput(BaseModel):
@@ -70,7 +67,7 @@ def _catalog(db: sqlite3.Connection, owner: str, urls: list[str], preset: str | 
                 continue
             url = match[1]
         try:
-            normalized = bilibili.validate_url(url).removesuffix("?p=1")
+            normalized = platforms.validate_url(url).removesuffix("?p=1")
         except ValueError:
             continue
         if normalized in wanted:
@@ -103,7 +100,7 @@ def _plan(owner: str, info: bilibili.Metadata, selected: int, preset: str | None
 
 @router.post("/preview")
 async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version) -> list[dict]:
-    if payload.source_note_id or payload.variant:
+    if payload.source_note_id or payload.variant or media.local(payload.url):
         raise HTTPException(422, "指定原文或区间请使用单个视频模式。")
     config, asr = await run_in_threadpool(user_models.video_configuration, owner, payload.model_mode, expected_version=version)
     preset = video_jobs.preset_for(payload, config, asr)
@@ -111,9 +108,13 @@ async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version
         info, page = await video_preview._metadata(payload.url)
     except bilibili.ConnectionFailure as exc:
         local = await run_in_threadpool(video_preview._preview, owner, payload.url, preset, None, None)
-        if not local or not local.url.startswith("https://www.bilibili.com/video/BV"):
+        if not local:
             raise HTTPException(422, str(exc)) from None
-        page = bilibili.Part(local.part, local.title, local.duration, local.url.removesuffix("?p=1"))
+        try:
+            url = media.resolved(local.url, public_only=True).removesuffix("?p=1")
+        except ValueError:
+            raise HTTPException(422, str(exc)) from None
+        page = bilibili.Part(local.part, local.title, local.duration, url)
         info = bilibili.Metadata(local.title, "", "", (page,))
     except bilibili.VideoError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -123,7 +124,8 @@ async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version
 def _create(owner: str, payload: BatchInput, version: int) -> str:
     urls = [item.url for item in payload.items]
     options = payload.options
-    if len(set(urls)) != len(urls) or options.source_note_id or options.cache_mode != "auto" or options.variant:
+    if (len(set(urls)) != len(urls) or options.source_note_id or options.cache_mode != "auto"
+            or options.variant or media.local(options.url)):
         raise HTTPException(422, "请去除重复的分 P，并直接使用视频链接。")
     config, asr = user_models.video_configuration(owner, options.model_mode, expected_version=version)
     preset = video_jobs.preset_for(options, config, asr)

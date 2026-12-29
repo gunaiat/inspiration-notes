@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
-import { confirmResume, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
+import { useResumeTask, TaskDetails } from './TaskProgress'
+import { isLocalMedia, platformName } from './videoLink'
 import { buildLibrary, confirmNoteDeletion, deleteSavedNote, filterLibrary, formatDate, groupVersions, noFilters, noteExcerpt,
   noteType, selectedNote, splitTags, type Criteria, type Entry, type LibraryFilter } from './library'
 import { folderOptions, organizationApi, type Changes, type Folder, type Organization, type Selected } from './organizationApi'
@@ -26,13 +28,14 @@ interface NotesPageProps {
   onAsk: (scope: { folderId?: string; noteIds?: string[] }) => void
 }
 
-const filters = { all: '全部', notes: '笔记', favorites: '收藏', tasks: '任务记录', active: '进行中' } as const
+const filters = { all: '全部', notes: '笔记', favorites: '收藏', tasks: '任务记录', active: '进行中', paused: '已暂停' } as const
 
 export default function NotesPage({ onBlockChange, accountEmail, opened, setOpened, initialNoteId, history, onGenerate, onAsk }: NotesPageProps) {
   const requested = useRef(initialNoteId)
   const returnScroll = useRef(0)
   const [notes, setNotes] = useState<Note[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
+  const { resumeTask, resumeDialog } = useResumeTask(accountEmail)
   const [filter, setFilter] = useState<LibraryFilter>(history ? 'tasks' : 'all')
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
@@ -66,7 +69,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   const selectable = visible.filter(row => row.note)
   const criteriaCount = Object.values({ ...criteria, folder: '' }).filter(Boolean).length
   const counts = { all: entries.length, notes: notes.length, tasks: tasks.length, active: tasks.filter(isRunning).length,
-    favorites: entries.filter(row => row.meta?.favorite).length }
+    paused: tasks.filter(task => task.status === 'paused').length, favorites: entries.filter(row => row.meta?.favorite).length }
 
   useEffect(() => {
     // Pause list requests while editing or mutating. Refresh on return, including changes in other tabs.
@@ -177,16 +180,15 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
 
   async function changeTask(task: Task, resume = false) {
     const cancel = isRunning(task)
-    if (resume) {
-      if (!confirmResume()) return
-    } else if (!window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。'
+    if (!resume && !window.confirm(cancel ? '确定取消这次生成吗？已处理的部分仍可能产生费用。'
       : task.resumable ? '删除这条任务记录后，已保存的进度也会删除，无法继续。确定删除吗？' : '确定删除这条任务记录吗？')) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
       if (cancel || resume) {
-        const updated = await (resume ? tasksApi.resume : tasksApi.cancel)(accountEmail, task.id)
+        const updated = resume ? await resumeTask(task) : await tasksApi.cancel(accountEmail, task.id)
+        if (!updated) return
         setTasks((items) => items.map((item) => item.id === updated.id ? updated : item))
         setNotice(resume ? '正在从上次保存的进度继续。' : '任务' + taskStatusNames[updated.status] + '。')
       } else {
@@ -323,6 +325,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     void organize([selectedNote(row)], { [action]: !row.meta?.[action] }).catch(err => setError(message(err)))
   }
   return <>
+    {resumeDialog}
     <div className="heading-row library-heading">
       <div>
         <p className="eyebrow">YOUR LIBRARY <span>✳</span></p>
@@ -412,6 +415,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
         }).map(({ row, index, head, show, count }) => {
           const { id, note, task, time, title, meta } = row
           const running = task && isRunning(task)
+          const platform = platformName(task?.url ?? meta?.url ?? '')
           const chosen = selected.some(item => item.id === note?.id)
           return <li key={id} data-status={task?.status} className={chosen ? 'chosen' : index > 0 ? 'older-version' : ''}>
             <div className="library-info">
@@ -422,6 +426,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 <span>{task ? taskStatusNames[task.status] : '笔记'}</span>
                 {meta?.primary && <strong className="library-primary">主版本</strong>}
                 {(task?.note_type || meta?.url) && <strong>{noteType(row)}</strong>}
+                {platform && <small>{platform}</small>}
                 {meta?.detail && Object.hasOwn(detailNames, meta.detail) &&
                   <small>{detailNames[meta.detail as keyof typeof detailNames]}{meta.prompt_version && ' · V' + meta.prompt_version}</small>}
                 <time dateTime={time}>{formatDate(time)}</time>
@@ -438,9 +443,11 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
                 {note ? <button disabled={disabled} onClick={() => open(note)}>{title}</button> : title}
               </NoteTitle>
               {note ? <p>{noteExcerpt(note.content) || '空白笔记'}</p> : task?.message && <p className="library-message">{task.message}</p>}
-              {task?.title && <p title={task.url}>{task.url}</p>}
+              {task?.title && !isLocalMedia(task.url) && <p title={task.url}>{task.url}</p>}
               {note && task?.message === '已复用系统缓存，笔记已保存' && <p className="library-message">{task.message}</p>}
-              {task && taskMetrics(task) && <p className="library-message">{taskMetrics(task)}</p>}
+              {task && task.status !== 'awaiting_integration' && <div className="task-summary">
+                {taskMetrics(task)} <TaskDetails account={accountEmail} task={task} onRefresh={refresh} disabled={disabled} />
+              </div>}
               {note && <div className="library-tags">
                 {meta?.folder_id && <button title={paths.get(meta.folder_id)}
                   onClick={() => changeFilters({ ...criteria, folder: meta.folder_id! })}>

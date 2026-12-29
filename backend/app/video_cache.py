@@ -12,7 +12,7 @@ import json
 import sqlite3
 from threading import Lock
 
-from app import bilibili, note_sources
+from app import bilibili, note_sources, platforms
 from app.database import connect
 from app.video_preferences import WritingStyle
 from app.video_selection import Selection
@@ -42,7 +42,7 @@ def preset_key(
 
 
 def _key(url: str) -> str:
-    url = bilibili.validate_url(url)
+    url = platforms.validate_url(url)
     # A short link might itself redirect to P2. An explicit ?p=1 overrides it.
     return url if url.startswith("https://b23.tv/") else url.removesuffix("?p=1")
 

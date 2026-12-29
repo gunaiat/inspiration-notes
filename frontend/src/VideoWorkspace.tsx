@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { BatchPlanner, BatchQueue } from './VideoBatches'
 import { pending, type Batch } from './batchApi'
 import { aiApi, type AiStatus } from './aiApi'
-import { confirmResume, generationLink, isRunning, taskMetrics, tasksApi, taskStatusNames, type Task, type GenerateTaskInput } from './tasksApi'
+import { generationLink, isRunning, tasksApi, taskStatusNames, type Task, type GenerateTaskInput } from './tasksApi'
+import TaskProgress, { useResumeTask, TaskDetails } from './TaskProgress'
+import LocalMedia from './LocalMedia'
+import { discardMedia, isDirectMedia, type UploadedMedia } from './localMediaApi'
 import { modelApi, bailianAsrModel, type ModelConfig } from './modelApi'
 import PreviewCard, { usePreview } from './VideoPreview'
 import SourcePanel from './SourcePanel'
@@ -13,7 +16,7 @@ import { defaults, layouts, preferencesApi, tableModes } from './generationPrefe
 import { templatesApi, type SavedTemplate } from './templatesApi'
 import { templateOptions } from './noteTemplates'
 import { videoIcons, videoTypes } from './videoTypes'
-import { extractVideoLink, supportedLink } from './videoLink'
+import { extractVideoLink, isLocalMedia, platformName, publicPlatforms, supportedLink } from './videoLink'
 import './video.css'
 import './videoPreview.css'
 
@@ -46,12 +49,19 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
 }
 
 export default function VideoWorkspace({ account, isAdmin, initialUrl, initialType, initialSource, batchUrls, onCourse, onOpen, onImport, onHistory, onTemplates }: Props) {
-  const [url, setUrl] = useState(initialUrl ?? batchUrls?.[0] ?? '')
-  const [multiple, setMultiple] = useState((batchUrls?.length ?? 0) > 1)
+  const [address, setAddress] = useState(isLocalMedia(initialUrl) ? '' : initialUrl ?? batchUrls?.[0] ?? '')
+  const [mode, setMode] = useState(isLocalMedia(initialUrl) ? 'file' : (batchUrls?.length ?? 0) > 1 ? 'batch' : 'link')
+  const local = mode === 'file'
+  const multiple = mode === 'batch'
+  const [media, setMedia] = useState<UploadedMedia>()
+  const [direct, setDirect] = useState('')
+  const pendingUpload = useRef('')
+  const { resumeTask, resumeDialog } = useResumeTask(account)
   const [options, setOptions] = useState(initialChoice)
   const [batch, setBatch] = useState<Batch | null>(null)
   const queueActive = pending(batch)
   const [reuse, setReuse] = useState(initialSource)
+  const url = local ? (reuse ? initialUrl : media?.url) ?? '' : address
   const source = url === initialUrl ? reuse : undefined
   const [selection, setSelection] = useState(initialType ?? 'course')
   const [templates, setTemplates] = useState<SavedTemplate[]>([])
@@ -96,9 +106,36 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const termError = glossaryError(capture.glossary)
   function changeLink(value: string) {
     if (extractVideoLink(value) !== link) setOptions(initialChoice)
-    setUrl(value)
+    setAddress(value)
     setError('')
   }
+  function changeMedia(next?: UploadedMedia) {
+    if (pendingUpload.current && pendingUpload.current !== next?.url) void discardMedia(account, pendingUpload.current)
+    pendingUpload.current = next?.url ?? ''
+    setMedia(next)
+    setDirect('')
+    setOptions(initialChoice)
+    setError('')
+  }
+  function switchMode(next: string) {
+    if (mode === next) return
+    if (local) changeMedia()
+    setMode(next)
+    setReuse(undefined)
+    setError('')
+  }
+
+  useEffect(() => {
+    function release() {
+      if (pendingUpload.current) void discardMedia(account, pendingUpload.current)
+      pendingUpload.current = ''
+    }
+    function pageHide(event: PageTransitionEvent) {
+      if (!event.persisted) release()
+    }
+    window.addEventListener('pagehide', pageHide)
+    return () => { window.removeEventListener('pagehide', pageHide); release() }
+  }, [account])
   const payload: GenerateTaskInput = {
     url: link, template_id: selection, note_type: preset?.name ?? custom?.name ?? '',
     template: preset?.prompt ?? custom?.content ?? '', instructions, source_note_id: source,
@@ -109,16 +146,18 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       fresh_audio: capture.fresh, expected_source_version: capture.version,
     }),
   }
-  const preview = usePreview(account, multiple || queueActive || !ready ? undefined : status?.model_version,
+  const validInput = local ? isLocalMedia(link) : supportedLink(link)
+  const offerDirect = !local && !source && !validInput && isDirectMedia(link)
+  const preview = usePreview(account, multiple || queueActive || !ready || !validInput ? undefined : status?.model_version,
     chosenNote ? { ...payload, instructions: 'private' } : payload, checking)
-  const cacheable = !source && !chosenNote && !payload.glossary && !capture.fresh && !!preset && !instructions.trim() && !personal
+  const cacheable = !local && !source && !chosenNote && !payload.glossary && !capture.fresh && !!preset && !instructions.trim() && !personal
   const hit = cacheable && preview.data?.cache === 'full'
-  const duration = preview.card?.duration ?? 0
+  const duration = media?.duration ?? preview.card?.duration ?? 0
   const overlong = duration > 7200 && !capture.clips.length
   const invalid = checkClips(capture.clips, duration).error || termError
   const canPay = !!configured && !exhausted
   const freeOnly = hit || (!canPay && cacheable && !!preview.error)
-  const canGenerate = ready && !!status && !statusError && !preview.pending && !overlong && !invalid && (canPay || freeOnly)
+  const canGenerate = ready && !!status && !statusError && !preview.pending && !offerDirect && !overlong && !invalid && (canPay || freeOnly)
   const compact = videoTypes.slice(0, 4)
   if (preset && !compact.includes(preset)) compact[3] = preset
   const hiddenTypes = videoTypes.filter(type => !compact.includes(type))
@@ -204,8 +243,8 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
 
   async function generate(force: boolean) {
     if (busy || !canGenerate || !status || (force && !canPay)) return
-    if (!supportedLink(link)) {
-      setError('请粘贴 B 站视频链接、b23.tv 短链接或 BV 号。')
+    if (!validInput) {
+      setError(local ? '请先导入音视频文件。' : '请粘贴支持的视频链接、分享文本或 BV 号。')
       input.current?.focus()
       return
     }
@@ -213,7 +252,9 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     if (force && !window.confirm('跳过缓存正文，使用「' + model + '」另写一篇笔记？消耗 1 次生成额度，保留已有笔记。')) return
     setSubmitting(true)
     setError('')
-    setUrl(link)
+    // Transfer cleanup responsibility to the task before a possible navigation.
+    if (local) pendingUpload.current = ''
+    else setAddress(link)
     try {
       const created = await tasksApi.generate(account, {
         ...payload, url: chosenNote && preview.card ? preview.card.url : generationLink(link, preview.data),
@@ -221,8 +262,14 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         cache_mode: force ? 'refresh' : freeOnly ? 'only' : 'auto',
       }, status.model_version)
       submitted.current = created.id
+      if (media) {
+        if (chosenNote) void discardMedia(account, media.url)
+        setMedia(undefined)
+        setOptions(initialChoice)
+      }
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
     } catch (err) {
+      if (media) pendingUpload.current = media.url
       setError(message(err))
       setChecking((n) => n + 1)
     } finally {
@@ -232,11 +279,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   }
 
   async function resume(task: Task) {
-    if (busy || !confirmResume()) return
+    if (busy) return
     setSubmitting(true)
     setError('')
     try {
-      const updated = await tasksApi.resume(account, task.id)
+      const updated = await resumeTask(task)
+      if (!updated) return
       submitted.current = updated.id
       setTasks((items) => [updated, ...items.filter((t) => t.id !== updated.id)])
     } catch (err) { setError(message(err)) }
@@ -261,9 +309,26 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     setChecking(n => n + 1)
     setRefresh(n => n + 1)
   }, [])
+
+  function openRecent(item: Task) {
+    if (item.note_id) return onOpen(item.note_id)
+    if (isRunning(item) || busy) return onHistory()
+    if (item.resumable) return void resume(item)
+    setReuse(undefined)
+    setSelection(item.template_id ?? 'course')
+    if (isLocalMedia(item.url)) {
+      switchMode('file')
+      changeMedia()
+      setError('请重新导入文件后生成笔记。')
+      return
+    }
+    switchMode('link')
+    changeLink(item.url)
+    requestAnimationFrame(() => input.current?.focus())
+  }
   const fields = <>
     <div className="video-type-header"><span id="video-type-label" className="video-label">笔记类型</span>
-      <button className="text-button" type="button" onClick={() => onTemplates(url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
+      <button className="text-button" type="button" onClick={() => onTemplates(local && !source ? '' : url, source)}>管理模板 <Icon name="arrow" size={14} /></button>
     </div>
     <div className="video-types" role="radiogroup" aria-labelledby="video-type-label">
       {(expanded ? videoTypes : compact).map((type) => <label key={type.id} className="video-type" data-type={type.id}>
@@ -337,6 +402,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   </>
 
   return <div className="video-workspace">
+    {resumeDialog}
     {editing && <GenerationPreferencesDialog account={account} initial={prefs} canSave={!preferenceError}
       onClose={() => setEditing(false)} onApply={(value, saved) => {
         setPrefs(value); setVersion(3); setEditing(false); setError('')
@@ -351,8 +417,9 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       <button type="button" className="text-button" disabled={submitting} onClick={() => onCourse()}>返回课程</button>
     </div>}
     {!source && !queueActive && <div className="batch-tabs" role="group" aria-label="生成方式">
-      <button aria-pressed={!multiple} disabled={submitting} onClick={() => setMultiple(false)}>单个视频</button>
-      <button aria-pressed={multiple} disabled={busy} onClick={() => setMultiple(true)}>批量生成</button>
+      <button aria-pressed={mode === 'link'} disabled={busy} onClick={() => switchMode('link')}>视频链接</button>
+      <button aria-pressed={local} disabled={busy} onClick={() => switchMode('file')}>本地音视频</button>
+      <button aria-pressed={multiple} disabled={busy} onClick={() => switchMode('batch')}>批量生成</button>
     </div>}
     <BatchQueue account={account} batch={batch} changed={setBatch} onOpen={onOpen} visible={multiple} onRefresh={onQueueRefresh} />
     {!queueActive && (multiple ? <>
@@ -363,52 +430,58 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       </BatchPlanner>
     </> : <form className="video-form" onSubmit={submit}>
       <fieldset disabled={busy}>
-        <label htmlFor="video-link" className="video-label">视频链接</label>
-        <div className="video-link-box">
-          <Icon name="link" size={21} />
-          <input id="video-link" ref={input} value={url} type="text" inputMode="url" required readOnly={!!source}
-            placeholder="粘贴 B 站视频链接、分享文本或 BV 号"
-            onChange={(event) => changeLink(event.target.value)}
-            onPaste={(event) => {
-              if (source) return
-              const text = event.clipboardData.getData('text')
-              if (!text) return
-              event.preventDefault()
-              changeLink(extractVideoLink(text))
-            }} />
-          {url && <button type="button" aria-label="清除链接" onClick={() => { setReuse(undefined); changeLink(''); input.current?.focus() }}>×</button>}
-        </div>
-        {preview.pending && !preview.card && <p role="status" className="preview-status"><span className="video-spinner" />正在解析视频并查找已有笔记…</p>}
+        {local ? !source && !active && <LocalMedia account={account} disabled={busy} initialDirect={direct} media={media} onChange={changeMedia} /> : <>
+          <label htmlFor="video-link" className="video-label">视频链接</label>
+          <div className="video-link-box">
+            <Icon name="link" size={21} />
+            <input id="video-link" ref={input} value={url} type="text" inputMode="url" required readOnly={!!source}
+              placeholder="粘贴视频链接、分享文本或 BV 号" autoComplete="off"
+              onChange={(event) => changeLink(event.target.value)}
+              onPaste={(event) => {
+                if (source) return
+                const text = event.clipboardData.getData('text')
+                if (!text) return
+                event.preventDefault()
+                changeLink(extractVideoLink(text))
+              }} />
+            {url && <button type="button" aria-label="清除链接" onClick={() => { setReuse(undefined); changeLink(''); input.current?.focus() }}>×</button>}
+          </div>
+          {offerDirect ? <div className="reuse-transcript">
+            <span>检测到音视频直链。请在导入页确认后下载，单个文件最大 256 MiB。</span>
+            <button className="text-button" type="button" onClick={() => {
+              setDirect(link); changeLink(''); switchMode('file')
+            }}>前往导入 <Icon name="arrow" size={14} /></button>
+          </div> : !source && <div className="video-platforms" aria-label="支持的平台">
+            {publicPlatforms.map(name => <span key={name} data-selected={validInput && name === platformName(link)}>{name}</span>)}
+            <span>需要可公开读取的字幕或音轨，平台限制访问时可改用本地文件。</span>
+          </div>}
+        </>}
+        {preview.pending && !preview.card && <p role="status" className="preview-status"><span className="video-spinner" />{local ? '正在查找此文件的历史笔记…' : '正在解析视频并查找已有笔记…'}</p>}
         {preview.error && <div className="preview-status" role="status"><span>预览暂不可用。{preview.error}</span>
           <button type="button" className="text-button" onClick={preview.retry}>重试</button></div>}
         {preview.card && <PreviewCard key={preview.card.url} data={preview.card} onOpen={onOpen} onRetry={preview.retry}
           onSelect={changeLink} />}
-        {!source && supportedLink(link) && (preview.card || preview.error || options !== initialChoice) && <SourcePanel
+        {!source && validInput && (media || preview.card || preview.error || options !== initialChoice) && <SourcePanel
           key={'source:' + link} account={account} url={preview.card?.url ?? link} duration={duration} choice={capture}
-          cached={!!preview.data && preview.data.cache !== 'none'} update={next => { setOptions(next); setError('') }}
-          createCourse={() => onCourse(preview.card?.url ?? link)} />}
-        {overlong && <p className="auth-error">这个视频超过 2 小时，请指定时间区间，每次最多整理 2 小时。</p>}
+          cached={cacheable && !!preview.data && preview.data.cache !== 'none'} update={next => { setOptions(next); setError('') }}
+          media={media} createCourse={local ? undefined : () => onCourse(preview.card?.url ?? link)}
+          importMedia={local ? undefined : () => { setDirect(''); switchMode('file') }} />}
+        {overlong && <p className="auth-error">时长超过 2 小时，请指定时间区间，每次最多整理 2 小时。</p>}
         {termError && <p className="auth-error">术语词典需要修改。{termError}</p>}
         {source && <div className="reuse-transcript">
           <span><strong>复用已保存的原文</strong>　跳过解析和转写，生成另一篇笔记。原笔记会保留。</span>
-          <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>改为重新解析</button>
+          <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>{local ? '重新导入文件' : '改为重新解析'}</button>
         </div>}
         {fields}
-        {!source && !chosenNote && ['asr', 'auto'].includes(capture.mode) && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
-          {capture.mode === 'auto' && '优先使用公开字幕。'}{!personalAsr && !settings.system_configured
+        {(!local || media?.has_audio) && !source && !chosenNote && ['asr', 'auto'].includes(capture.mode) && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
+          {capture.mode === 'auto' && (local ? media?.has_subtitles && '优先使用内置字幕。' : '优先使用公开字幕。')}{!personalAsr && !settings.system_configured
             ? '使用语音转写前请在模型设置中配置服务。'
-            : <>{capture.mode === 'auto' && '无字幕时'}由{asrHost}（{speechModel}）转写{capture.clips.length ? '所选区间的音频' : '音频'}。</>}
+            : <>{capture.mode === 'auto' && (!local || media?.has_subtitles) && '无字幕时'}由{asrHost}（{speechModel}）转写{capture.clips.length ? '所选区间的音频' : '音频'}。</>}
         </p>}
       </fieldset>
 
-      {active ? <div className="video-progress" role="status">
-        <span className="video-spinner" aria-hidden="true" /><div>
-          <strong>{active.title ?? active.note_type}</strong>
-          <p>{active.message ?? taskStatusNames[active.status]}，可在「我的笔记」中查看进度。</p>
-          <p>{taskMetrics(active)}</p>
-        </div>
-        <button type="button" disabled={submitting} className="note-secondary" onClick={stop}>停止</button>
-      </div> : <>
+      {active ? <TaskProgress task={active} account={account} onRefresh={onQueueRefresh} disabled={submitting}
+        onStop={stop} onHistory={onHistory} /> : <>
         {(statusError || status && (!configured || exhausted)) && <div className="video-config">
           <span>{statusError || (!configured ? '尚未配置生成模型。' : cacheable ? '已达到调用上限，仍可尝试读取已有的系统缓存。' : '已达到账号的 AI 调用上限。')}
             {!statusError && (!exhausted ? <a href="/?page=models" target="_blank" rel="noopener">打开模型设置</a>
@@ -417,12 +490,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </div>}
         <div className="video-submit">
           <div>
-            {preview.pending ? <p role="status">正在检查当前方案的缓存…</p>
+            {preview.pending ? <p role="status">{local ? '正在检查文件…' : '正在检查当前方案的缓存…'}</p>
               : hit ? <p className="cached-copy">已找到系统缓存 · {preview.data?.cache_model}。免费获取独立副本。</p>
-              : <p>{!url && '支持 B 站视频和分 P，单次最多整理 2 小时。'}{(chosenNote || preview.data?.cache === 'source') && '已有原文，无需转写。'}
-                {freeOnly ? '仅尝试读取缓存，不扣额度。' : '新生成计 1 次额度，长视频可能多次调用模型。'}</p>}
+              : <p>{!url && '单次最多整理 2 小时。'}{(chosenNote || source || preview.data?.cache === 'source') && '已有原文，无需转写。'}
+                {freeOnly ? '仅尝试读取缓存，不扣额度。' : '新生成计 1 次额度，长内容可能多次调用模型。'}</p>}
             <p>{!cacheable ? '本次单独生成，不共享缓存。' : preview.data?.cache === 'none' ? '当前方案暂无缓存。'
-              : !preview.data && !preview.pending && '同一分 P 和预设命中缓存时免费。'}
+              : !preview.data && !preview.pending && '同一视频和预设命中缓存时免费。'}
               <a href="/?page=models" target="_blank" rel="noopener">模型设置 ↗</a></p>
           </div>
           {hit && <button type="button" className="note-secondary force-generate" disabled={submitting || !canPay}
@@ -440,29 +513,24 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
       </div>
       {historyError ? <p className="note-message note-error">{historyError}
         <button onClick={() => setRefresh((n) => n + 1)}>刷新任务</button></p> :
-        tasks.length === 0 ? <p className="video-empty">还没有生成记录。粘贴视频链接，开始第一篇笔记。</p> :
-          <div className="video-recent">{tasks.slice(0, 4).map((item) =>
-            <button key={item.id} type="button" onClick={() => {
-              if (item.note_id) onOpen(item.note_id)
-              else if (isRunning(item) || busy) onHistory()
-              else if (item.resumable) void resume(item)
-              else {
-                setReuse(undefined)
-                setMultiple(false)
-                changeLink(item.url)
-                setSelection(item.template_id ?? 'course')
-                setError('')
-                input.current?.focus()
-              }
-            }}>
-              <Icon name={item.template_id && videoIcons[item.template_id] ? item.template_id : 'link'} />
-              <span className="recent-heading">
-                <span className="recent-title" title={item.title || item.url}>{item.title || item.url}</span>
-                {item.model && <span className="note-model" title={'生成模型 · ' + item.model}>{item.model}</span>}
-              </span>
-              <small>{item.note_type}</small>
-              <small data-state={item.status}>{item.resumable && !busy ? '继续生成' : item.message === '已复用系统缓存，笔记已保存' ? '已用缓存' : taskStatusNames[item.status]}</small><Icon name="arrow" size={16} />
-            </button>)}</div>}
+        tasks.length === 0 ? <p className="video-empty">还没有生成记录。粘贴视频链接或导入文件，开始第一篇笔记。</p> :
+          <div className="video-recent">{tasks.slice(0, 4).map(item => {
+            const title = item.title || (isLocalMedia(item.url) ? '音视频文件' : item.url)
+            return <div key={item.id} className="recent-task">
+              <button className="recent-task-open" type="button" onClick={() => openRecent(item)}>
+                <Icon name={item.template_id && videoIcons[item.template_id] ? item.template_id : 'link'} />
+                <span className="recent-heading">
+                  <span className="recent-title" title={title}>{title}</span>
+                  {item.model && <span className="note-model" title={'生成模型 · ' + item.model}>{item.model}</span>}
+                </span>
+                <small>{platformName(item.url)} · {item.note_type}</small>
+                <small data-state={item.status}>{item.message === '已复用系统缓存，笔记已保存' ? '已用缓存' : taskStatusNames[item.status]}
+                  {item.resumable && !busy && ' · 继续生成'}</small>
+                <Icon name="arrow" size={16} />
+              </button>
+              <TaskDetails task={item} account={account} onRefresh={onQueueRefresh} disabled={submitting} />
+            </div>
+          })}</div>}
     </section>
   </div>
 }

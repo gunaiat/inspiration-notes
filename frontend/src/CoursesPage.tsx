@@ -3,6 +3,7 @@ import { courseApi, courseMarkdown, courseStats, type Course, type Lesson } from
 import { CourseEditor, LessonPicker, SummaryDialog } from './courseDialogs'
 import { notesApi } from './notesApi'
 import './courses.css'
+import { platformName } from './videoLink'
 
 interface Props {
   account: string
@@ -58,7 +59,7 @@ function Shelf({ courses, create, open }: {
       <path d="m154 17 1 5 5 1-5 1-1 5-1-5-5-1 5-1Z" fill="#c7a166"/>
     </svg>
     <h2>把系列视频整理成一门课</h2>
-    <p>粘贴 B 站视频链接，自动整理分 P 或公开合集目录。<br />也可以从已有笔记开始，按自己的顺序学习。</p>
+    <p>粘贴公开视频链接，B 站支持整理分 P 或公开合集目录。<br />也可以从已有笔记开始，按自己的顺序学习。</p>
     <div className="course-row">
       <button className="note-primary" onClick={() => create('link')}><Icon name="play" />从视频链接创建</button>
       <button className="note-secondary" onClick={() => create('notes')}><Icon name="book" />从已有笔记创建</button>
@@ -76,7 +77,7 @@ function Shelf({ courses, create, open }: {
         return <button className="course-tile" key={course.id} onClick={() => open(course.id)}>
           <span className="course-row">
             <span className="course-book"><Icon name="book" size={21}/></span>
-            {course.url ? 'B 站课程' : '自选课程'} · {available.length} 篇笔记
+            {course.url ? platformName(course.url) + ' 课程' : '自选课程'} · {available.length} 篇笔记
             <Icon name="next" />
           </span>
           <strong>{course.title}</strong>

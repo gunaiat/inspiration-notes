@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app import bilibili, note_versions, notes, timestamps
+from app import bilibili, note_versions, notes, platforms, timestamps
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -49,7 +49,7 @@ class Create(Input):
             return None
         if re.fullmatch("BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,19}", url):
             url = "https://www.bilibili.com/video/" + url
-        return bilibili.validate_url(url)
+        return platforms.validate_url(url)
 
 
 class Edit(Input):
@@ -170,7 +170,7 @@ def get_course(course_id: str, owner: Owner) -> dict:
 
 async def _catalog(url: str) -> tuple[str, tuple[bilibili.Part, ...]]:
     try:
-        title, parts = await bilibili.course_catalog(url)
+        title, parts = await platforms.course_catalog(url)
     except bilibili.VideoError as exc:
         raise HTTPException(422, str(exc)) from None
     if not parts:
