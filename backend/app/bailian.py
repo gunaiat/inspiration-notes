@@ -34,6 +34,8 @@ class GenerationError(Exception):
 def _service_error(status: int) -> GenerationError:
     if status in (401, 403):
         return GenerationError("百炼鉴权失败，请检查服务端密钥、地域和模型权限。")
+    if status == 402:
+        return GenerationError("百炼可用额度不足，请检查余额或更换模型。")
     if status == 429:
         return GenerationError("百炼请求受限，请稍后重试或检查可用额度。")
     if status in (400, 413, 422):

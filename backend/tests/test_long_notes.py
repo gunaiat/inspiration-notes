@@ -113,7 +113,7 @@ def test_timed_chapters_keep_details_without_sending_cues_or_inserting_time_head
     assert all(value not in note for value in ("[01:23:00]", "[00:00:09]", "私人字幕", CONFIG.api_key))
     assert run_note.usage.await_args_list == [call(USAGE), call(None), call(USAGE)]
     assert run_note.progress.await_args_list == [
-        call("正在整理第 1 / 2 段"), call("正在整理第 2 / 2 段"), call("正在整合各段要点并去重"),
+        call(0, 2), call(1, 2), call(2, 2),
     ]
 
 

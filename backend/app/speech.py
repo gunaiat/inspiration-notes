@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import httpx
 import imageio_ffmpeg
 
-from app import bilibili, model_http
+from app import bilibili, local_media, model_http, platforms
 from app.user_models import DEFAULT_ASR_MODEL
 
 _URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
@@ -45,7 +45,11 @@ class _Segment:
         return digest.hexdigest()
 
 
-async def _download(transport: httpx.AsyncBaseTransport, url: str, path: Path) -> None:
+DownloadProgress = Callable[[int, int | None], Awaitable[None]]
+StageProgress = Callable[[str, int, int | None], Awaitable[None]]
+
+
+async def _download(transport: httpx.AsyncBaseTransport, url: str, path: Path, on_progress: DownloadProgress | None = None) -> None:
     if not bilibili.is_audio_url(url):
         raise SpeechError("视频音轨地址不受支持，请重新解析。")
     request = httpx.Request(
@@ -68,16 +72,21 @@ async def _download(transport: httpx.AsyncBaseTransport, url: str, path: Path) -
                 if received > _MAX_DOWNLOAD:
                     raise SpeechError(too_large)
                 output.write(chunk)
+                if on_progress:
+                    await on_progress(received, int(size) if size else None)
         if not received or (size is not None and received != int(size)):
             raise SpeechError(_INVALID_AUDIO)
 
 
-async def _split(source: Path, ranges: bilibili.Ranges = ()) -> list[_Segment]:
-    # Force a local MP4 demuxer. Never pass a URL to ffmpeg or accept playlists.
+async def _split(source: Path, ranges: bilibili.Ranges = (), *, destination: Path | None = None,
+                 demuxer: str = "mov") -> list[_Segment]:
+    # Force a known demuxer. Never pass a URL to ffmpeg or accept playlists.
+    folder = destination or source.parent
     # Rebuild timestamps from samples to bound the output even for broken timestamps.
     command = [
         imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-xerror",
-        "-max_alloc", "67108864", "-protocol_whitelist", "file", "-f", "mov", "-i", source.name,
+        "-max_alloc", "67108864", "-protocol_whitelist", "file", "-f", demuxer, "-i",
+        str(source.resolve()) if destination else source.name,
     ]
     # Decode once. Give each interval a separate output so no ASR chunk spans a gap.
     # Filtering by sample time also works for fragmented MP4s without a seek index.
@@ -95,7 +104,7 @@ async def _split(source: Path, ranges: bilibili.Ranges = ()) -> list[_Segment]:
         ])
     # Windows selector event loops (uvicorn --reload) do not support asyncio subprocesses.
     with subprocess.Popen(
-        command, cwd=source.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        command, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as process:
         try:
@@ -107,10 +116,11 @@ async def _split(source: Path, ranges: bilibili.Ranges = ()) -> list[_Segment]:
                 process.kill()
         if process.returncode:
             raise SpeechError(_INVALID_AUDIO)
-    source.unlink()
+    if destination is None:
+        source.unlink()
     segments = []
     for i, (start, end) in enumerate(spans):
-        segments.extend(_read_segments(source.parent, i, start, end, clip=bool(ranges)))
+        segments.extend(_read_segments(folder, i, start, end, clip=bool(ranges)))
     return segments
 
 
@@ -242,6 +252,8 @@ async def _recognize(
     async with asyncio.timeout(150), aclosing(await transport.handle_async_request(request)) as response:
         if response.status_code in (401, 403):
             raise SpeechError("百炼语音识别鉴权失败，请检查北京地域密钥和模型权限。")
+        if response.status_code == 402:
+            raise SpeechError("语音识别服务可用额度不足，请检查余额。")
         if response.status_code == 429:
             raise SpeechError("百炼语音识别请求受限，请稍后重试或检查可用额度。")
         if response.status_code != 200:
@@ -277,12 +289,60 @@ async def _recognize(
         raise SpeechError(_INVALID_RESPONSE) from None
 
 
+async def _prepare(transport: httpx.AsyncBaseTransport, url: str, folder: Path, ranges: bilibili.Ranges,
+                   local_path: Path | None, external: bool, on_stage: StageProgress | None) -> list[_Segment]:
+    if local_path:
+        if on_stage:
+            await on_stage("split", 0, None)
+        return await _split(local_path, ranges, destination=folder, demuxer=local_media.demuxer(local_path))
+
+    source = folder / "audio.m4s"
+    last = 0.0
+    pending_size = None
+
+    async def downloaded(received: int, total: int | None) -> None:
+        nonlocal last, pending_size
+        now = asyncio.get_running_loop().time()
+        if on_stage and (now - last >= 1 or received == total):
+            await on_stage("download", received, total)
+            last = now
+            pending_size = None
+        else:
+            pending_size = (received, total)
+
+    for attempt in range(2):
+        try:
+            if external:
+                await platforms.download(url, source, on_progress=downloaded)
+            else:
+                await _download(transport, url, source, downloaded)
+            break
+        except (httpx.TransportError, bilibili.ConnectionFailure, TimeoutError):
+            if attempt:
+                raise
+            source.unlink(missing_ok=True)
+            last, pending_size = 0.0, None
+            if on_stage:
+                await on_stage("retry", 0, None)
+            await asyncio.sleep(1)
+    if on_stage:
+        if pending_size:
+            await on_stage("download", *pending_size)
+        await on_stage("split", 0, None)
+    if external:
+        with source.open("rb") as audio:
+            if audio.read(4) == b"\x1aE\xdf\xa3":
+                return await _split(source, ranges, demuxer="matroska")
+    return await _split(source, ranges)
+
+
 async def transcribe(
     audio_url: str, *, api_key: str, on_progress: Callable[[int, int], Awaitable[None]],
     precise: bool = False, completed: dict[int, str] | None = None,
     on_checkpoint: Callable[[int, str], Awaitable[None]] | None = None,
     model: str = DEFAULT_ASR_MODEL, base_url: str | None = None,
-    ranges: bilibili.Ranges = (),
+    ranges: bilibili.Ranges = (), local_path: Path | None = None, external: bool = False,
+    on_stage: StageProgress | None = None,
 ) -> str:
     """Reuse verified segments. Report one-based progress only before new ASR calls."""
     if ranges:
@@ -296,11 +356,9 @@ async def transcribe(
     length = 0
     try:
         with TemporaryDirectory(prefix="inspiration-audio-") as folder:
-            source = Path(folder) / "audio.m4s"
             # The transport never follows redirects or logs signed URLs via httpx's client logger.
             async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
-                await _download(transport, audio_url, source)
-                parts = await _split(source, ranges)
+                parts = await _prepare(transport, audio_url, Path(folder), ranges, local_path, external, on_stage)
                 # Reject stale checkpoints before any additional billable calls.
                 cached = {}
                 for index, entry in completed.items():

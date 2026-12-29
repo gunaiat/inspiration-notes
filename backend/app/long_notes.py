@@ -106,7 +106,7 @@ def _overview_material(chapters: list[str]) -> str:
 
 async def generate(
     text: str, *, config: user_models.ModelConfig, template: str, instructions: str, note_type: str, brief: bool,
-    progress: Callable[[str], Awaitable[None]], record_usage: Callable[[dict | None], Awaitable[None]],
+    progress: Callable[[int, int], Awaitable[None]], record_usage: Callable[[dict | None], Awaitable[None]],
     completed: dict[int, str] | None = None,
     on_chapter: Callable[[int, str], Awaitable[None]] | None = None,
     concise: bool = False, style: WritingStyle | None = None,
@@ -154,7 +154,7 @@ async def generate(
         if completed and index in completed:
             chapters.append(format_note(completed[index], pivot=pivot))
             continue
-        await progress(f"正在整理第 {index} / {len(parts)} 段")
+        await progress(index - 1, len(parts))
         draft = await complete(
             _CUE.sub("", part), f"{instructions}\n这是长视频的第 {index}/{len(parts)} 段。"
             f"按「{note_type}」整理本段。首行用「# 具体章名」，章名不超过 40 字。{detail}"
@@ -165,7 +165,7 @@ async def generate(
             await on_chapter(index, chapter)
         chapters.append(chapter)
 
-    await progress("正在整合各段要点并去重")
+    await progress(len(parts), len(parts))
     chapters = _distinct_chapters(chapters) or chapters
     material = _overview_material(chapters)
     goal = (

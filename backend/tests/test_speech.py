@@ -322,13 +322,44 @@ def test_unsafe_audio_url_is_never_fetched(monkeypatch, url):
     (httpx.Response(200, content=b""), "音轨"),
     (httpx.Response(200, content=b"not MP4"), "音轨"),
     (httpx.Response(200, headers={"content-length": "999999999"}), "超过"),
-    (httpx.ReadTimeout("private-signature"), "超时"),
 ])
 def test_invalid_download_stops_before_asr(monkeypatch, response, message):
     calls = mock_service(monkeypatch, response)
     with pytest.raises(speech.SpeechError, match=message) as exc:
         asyncio.run(transcribe())
     assert len(calls) == 1 and "private-signature" not in str(exc.value)
+
+
+def test_external_audio_download_retry_reports_progress_and_charges_once(monkeypatch, audio):
+    url = "https://cdn.googlevideo.com/audio.mp4?signature=private"
+    attempts = []
+
+    async def download(link, destination, on_progress):
+        attempts.append(link)
+        assert not destination.exists()
+        if len(attempts) == 1:
+            destination.write_bytes(b"partial")
+            raise httpx.ReadError("private")
+        destination.write_bytes(audio)
+        await on_progress(len(audio), len(audio))
+
+    monkeypatch.setattr(speech.platforms, "download", download)
+    calls = mock_service(monkeypatch, result("课堂笔记"))
+    progress = AsyncMock()
+    assert asyncio.run(transcribe(url, external=True, on_stage=progress)) == "[00:00:00] 课堂笔记"
+    assert attempts == [url, url] and len(calls) == 1
+    assert progress.await_args_list == [
+        call("retry", 0, None), call("download", len(audio), len(audio)), call("split", 0, None),
+    ]
+
+
+def test_download_timeout_retries_only_once_without_charging(monkeypatch):
+    calls = mock_service(monkeypatch, httpx.ReadTimeout("private-signature"), httpx.ReadTimeout("private-signature"))
+    progress = AsyncMock()
+    with pytest.raises(speech.SpeechError, match="超时") as exc:
+        asyncio.run(transcribe(on_stage=progress))
+    assert len(calls) == 2 and "private-signature" not in str(exc.value)
+    progress.assert_awaited_once_with("retry", 0, None)
 
 
 def test_stream_limit_without_content_length(monkeypatch):

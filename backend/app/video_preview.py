@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from app import bilibili, note_sources, notes, user_models, video_cache, video_jobs
+from app import bilibili, local_media, media, note_sources, notes, platforms, user_models, video_cache, video_jobs
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 from app.video_selection import Dictionary, Selection, dictionary
@@ -65,18 +65,21 @@ def _part(url: str) -> int:
 
 
 async def _metadata(url: str) -> tuple[bilibili.Metadata, bilibili.Part]:
-    short = url.startswith("https://b23.tv/")
-    key = url if short else url.partition("?")[0]
+    # Only Bilibili uses query parameters solely to select a part.
+    multipart = platforms.platform(url) == "bilibili"
+    explicit_part = multipart and not url.startswith("https://b23.tv/")
+    key = url.partition("?")[0] if explicit_part else url
     hit = _recent.get(key)
     if hit and hit[0] > monotonic():
         _, info, selected = hit
-        if not short:
+        if explicit_part:
             selected = _part(url)
     else:
-        info, selected = await bilibili.metadata(url)
+        info, selected = await platforms.metadata(url)
         if len(info.parts) <= 1000:
             entry = monotonic() + 120, info, selected
-            _recent[key] = _recent[info.parts[0].url.partition("?")[0]] = entry
+            canonical = info.parts[0].url
+            _recent[key] = _recent[canonical.partition("?")[0] if multipart else canonical] = entry
             if info.av_url:
                 _recent[info.av_url] = entry
             while len(_recent) > 32:
@@ -91,8 +94,9 @@ def _existing(owner: str, url: str, av_url: str) -> tuple[list[ExistingNote], bi
     """Include old notes whose task was deleted, with the same precedence as the reader."""
     number = _part(url)
     # The original reader accepted both AV and BV links, with or without a trailing slash.
-    variants = set()
-    for base in (url.partition("?")[0], av_url):
+    variants = {url}
+    bases = (url.partition("?")[0], av_url) if url.startswith("https://www.bilibili.com/") else ()
+    for base in bases:
         if base:
             for path in (base, base.rstrip("/")):
                 if number == 1:
@@ -161,7 +165,11 @@ async def preview(
     )
     preset = video_jobs.preset_for(payload, config, recognizer) if payload.template and payload.note_type else None
     try:
-        info, page = await _metadata(payload.url)
+        if media.local(payload.url):
+            info, _ = await local_media.metadata(payload.url, owner=owner)
+            page = info.parts[0]
+        else:
+            info, page = await _metadata(payload.url)
     except bilibili.ConnectionFailure as exc:
         local = await run_in_threadpool(_preview, owner, payload.url, preset, None, None, payload)
         if local:
@@ -179,7 +187,7 @@ class TrackRequest(Selection):
     @field_validator("url")
     @classmethod
     def canonical(cls, value: str) -> str:
-        return bilibili.validate_url(value)
+        return media.validate_url(value)
 
 
 def _saved_tracks(owner: str, options: TrackRequest) -> list[dict]:
@@ -204,7 +212,10 @@ def _saved_tracks(owner: str, options: TrackRequest) -> list[dict]:
 async def tracks(payload: TrackRequest, x_expected_account: str = Header(), owner: str = Depends(require_user)):
     saved = await run_in_threadpool(_saved_tracks, owner, payload)
     try:
-        available = await bilibili.caption_tracks(payload.url, ranges=payload.ranges)
+        if media.local(payload.url):
+            available = await local_media.caption_tracks(payload.url, owner=owner, ranges=payload.ranges)
+        else:
+            available = await platforms.caption_tracks(payload.url, ranges=payload.ranges)
     except bilibili.VideoError as exc:
         return {"tracks": [], "saved": saved, "error": str(exc)}
     return {"tracks": available, "saved": saved, "error": ""}

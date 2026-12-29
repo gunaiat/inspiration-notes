@@ -149,6 +149,9 @@ def test_pause_then_resume_or_cancel_persists_queued_jobs(clients, action):
     path = start(alice)
     try:
         assert entered.wait(5)
+        [task] = alice.get("/api/tasks").json()
+        assert task["batch"]
+        assert alice.post("/api/tasks/" + task["id"] + "/pause", headers=ALICE).status_code == 409
         assert alice.post(path + "/pause", headers=ALICE).json()["paused"]
         assert len(alice.get("/api/tasks").json()) == 1
         assert alice.post(API, json=PLAN, headers=ALICE).status_code == 409

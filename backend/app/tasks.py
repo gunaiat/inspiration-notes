@@ -12,7 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 
-from app import note_versions
+from app import note_versions, platforms, task_activity
 from app.auth import require_user
 from app.database import connect
 from app.local_access import require_local_request
@@ -41,6 +41,8 @@ class TaskInput(BaseModel):
             parsed = urlsplit(value)
         except ValueError:
             raise ValueError("Invalid Bilibili video URL") from None
+        if parsed.netloc.lower() not in _HOSTS and platforms.platform(value) != "bilibili":
+            return platforms.validate_url(value)
         # Exact netloc matching excludes credentials, explicit ports and hosts
         # such as bilibili.com.attacker.example.
         if parsed.scheme.lower() not in {"http", "https"} or parsed.netloc.lower() not in _HOSTS or not _VIDEO_PATH.fullmatch(parsed.path):
@@ -51,7 +53,7 @@ class TaskInput(BaseModel):
 class Task(BaseModel):
     id: str
     url: str
-    status: Literal["awaiting_integration", "resolving", "transcribing", "generating", "completed", "failed", "cancelled"]
+    status: Literal["awaiting_integration", "resolving", "transcribing", "generating", "completed", "failed", "cancelled", "paused"]
     created_at: str
     title: str | None = None
     model: str | None = None
@@ -65,6 +67,11 @@ class Task(BaseModel):
     completed_chapters: int | None = None
     total_tokens: int | None = None
     usage_incomplete: bool | None = None
+    stages: list[task_activity.Stage] | None = None
+    asr_model: str | None = None
+    error_code: str | None = None
+    needs_file: bool | None = None
+    batch: bool | None = None
 
 
 # Old clients left this exact marker when a completed task lost its note.
@@ -72,8 +79,11 @@ class Task(BaseModel):
 _DELETED_NOTE = "status='completed' AND note_id IS NULL AND message IS '笔记已删除'"
 _SELECT = f"""
     SELECT id, url, status, created_at, title, model, note_type, template_id, note_id, message,
-           elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete
-    FROM tasks LEFT JOIN video_progress ON id = task_id
+           elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete,
+           a.history, a.started, a.asr_model,
+           EXISTS(SELECT 1 FROM video_batch_items WHERE task_id=tasks.id) AS in_batch,
+           EXISTS(SELECT 1 FROM video_checkpoints WHERE task_id=tasks.id AND stage='source') AS has_source
+    FROM tasks LEFT JOIN video_progress p ON id=p.task_id LEFT JOIN video_activity a ON id=a.task_id
     WHERE status != 'queued' AND NOT ({_DELETED_NOTE})
 """
 ACTIVE = ("resolving", "transcribing", "generating")
@@ -92,7 +102,15 @@ def _task(row: sqlite3.Row) -> Task:
     if row["elapsed"] is not None:
         live = max(0, time() - row["running_since"]) if row["running_since"] is not None else 0
         task.elapsed_seconds = int(row["elapsed"] + live)
-        task.resumable = task.status in ("failed", "cancelled")
+        task.resumable = task.status in ("failed", "cancelled", "paused")
+        if row["in_batch"]:
+            task.batch = True
+        if task.resumable and task.url.startswith("local-media://") and not row["has_source"]:
+            task.needs_file = True
+        if row["history"]:
+            task.stages = task_activity.stages(row)
+        if task.status == "failed":
+            task.error_code = task_activity.failure(task.message or "", task.stages[-1].stage if task.stages else "")
     return task
 
 
@@ -140,6 +158,7 @@ def _connect() -> sqlite3.Connection:
                 PRIMARY KEY(task_id, stage, part)
             )"""
         )
+        task_activity.ensure(connection)
         extras = {"title", "model", "note_type", "template_id", "note_id", "message"}
         if extras - {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
             with connection:
