@@ -6,12 +6,13 @@ from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from app import bilibili, note_sources, notes, user_models, video_cache, video_jobs
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
+from app.video_selection import Dictionary, Selection, dictionary
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -130,9 +131,10 @@ def _existing(owner: str, url: str, av_url: str) -> tuple[list[ExistingNote], bi
 
 def _preview(
     owner: str, url: str, preset: str | None, info: bilibili.Metadata | None, page: bilibili.Part | None,
+    options: Selection | None = None,
 ) -> Preview | None:
     # Re-evaluate account and cache data on every preview, even when metadata is still fresh.
-    cached = video_cache.lookup(url, preset) if preset else None
+    cached = video_cache.matching(url, preset, options or Selection()) if preset else None
     if cached and not page:
         src = cached.source
         page = bilibili.Part(_part(src.url), src.title, src.duration, src.url)
@@ -161,10 +163,58 @@ async def preview(
     try:
         info, page = await _metadata(payload.url)
     except bilibili.ConnectionFailure as exc:
-        local = await run_in_threadpool(_preview, owner, payload.url, preset, None, None)
+        local = await run_in_threadpool(_preview, owner, payload.url, preset, None, None, payload)
         if local:
             return local
         raise HTTPException(422, str(exc)) from None
     except bilibili.VideoError as exc:
         raise HTTPException(422, str(exc)) from None
-    return await run_in_threadpool(_preview, owner, page.url, preset, info, page)
+    return await run_in_threadpool(_preview, owner, page.url, preset, info, page, payload)
+
+
+class TrackRequest(Selection):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def canonical(cls, value: str) -> str:
+        return bilibili.validate_url(value)
+
+
+def _saved_tracks(owner: str, options: TrackRequest) -> list[dict]:
+    base = options.url.removesuffix("?p=1")
+    alias = base if "?" in base else base + "?p=1"
+    with closing(notes._connect()) as db, db:
+        note_sources._ensure_table(db)
+        rows = db.execute(
+            """SELECT s.note_id, n.title, s.kind, s.version, s.transcript
+               FROM note_sources s JOIN notes n ON n.id=s.note_id AND n.owner_id=s.owner_id
+               WHERE s.owner_id=? AND s.url IN (?,?) AND s.selection='' AND s.transcript!=''
+               AND (?=0 OR (s.duration>=? AND (s.kind!='asr' OR s.precise=1)))
+               ORDER BY s.version DESC, n.updated_at DESC LIMIT 12""",
+            (owner, base, alias, bool(options.ranges), options.ranges[-1][1] if options.ranges else 0),
+        )
+        return [dict(note_id=row["note_id"], title=row["title"], kind=row["kind"], version=row["version"],
+                     sample=sample[:420]) for row in rows
+                if (sample := bilibili.slice_transcript(row["transcript"], options.ranges))]
+
+
+@router.post("/tracks")
+async def tracks(payload: TrackRequest, x_expected_account: str = Header(), owner: str = Depends(require_user)):
+    saved = await run_in_threadpool(_saved_tracks, owner, payload)
+    try:
+        available = await bilibili.caption_tracks(payload.url, ranges=payload.ranges)
+    except bilibili.VideoError as exc:
+        return {"tracks": [], "saved": saved, "error": str(exc)}
+    return {"tracks": available, "saved": saved, "error": ""}
+
+
+@router.get("/glossary")
+def read_glossary(x_expected_account: str = Header(), owner: str = Depends(require_user)) -> Dictionary:
+    return dictionary(owner)
+
+
+@router.put("/glossary")
+def save_glossary(payload: Dictionary, x_expected_account: str = Header(), owner: str = Depends(require_user)) -> Dictionary:
+    return dictionary(owner, payload)

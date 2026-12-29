@@ -72,17 +72,27 @@ async def _download(transport: httpx.AsyncBaseTransport, url: str, path: Path) -
             raise SpeechError(_INVALID_AUDIO)
 
 
-async def _split(source: Path) -> list[_Segment]:
+async def _split(source: Path, ranges: bilibili.Ranges = ()) -> list[_Segment]:
     # Force a local MP4 demuxer. Never pass a URL to ffmpeg or accept playlists.
     # Rebuild timestamps from samples to bound the output even for broken timestamps.
     command = [
         imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-xerror",
         "-max_alloc", "67108864", "-protocol_whitelist", "file", "-f", "mov", "-i", source.name,
-        "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-af", "asetpts=N/SR/TB", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k",
-        "-t", str(_MAX_SECONDS + 1), "-f", "segment", "-segment_time", str(_SEGMENT_SECONDS),
-        "-segment_list", "segments.csv", "-segment_list_type", "csv", "-reset_timestamps", "1", "part-%04d.mp3",
     ]
+    # Decode once. Give each interval a separate output so no ASR chunk spans a gap.
+    # Filtering by sample time also works for fragmented MP4s without a seek index.
+    spans = ranges or ((0, _MAX_SECONDS + 1),)
+    for i, (start, end) in enumerate(spans):
+        audio_filter = "asetpts=N/SR/TB"
+        if ranges:
+            audio_filter += f",atrim=start={start}:end={end},asetpts=N/SR/TB"
+        command.extend([
+            "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-af", audio_filter, "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k",
+            "-t", str(end - start), "-f", "segment", "-segment_time", str(_SEGMENT_SECONDS),
+            "-segment_list", f"segments-{i}.csv", "-segment_list_type", "csv", "-reset_timestamps", "1",
+            f"part-{i}-%04d.mp3",
+        ])
     # Windows selector event loops (uvicorn --reload) do not support asyncio subprocesses.
     with subprocess.Popen(
         command, cwd=source.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -98,7 +108,14 @@ async def _split(source: Path) -> list[_Segment]:
         if process.returncode:
             raise SpeechError(_INVALID_AUDIO)
     source.unlink()
-    parts = sorted(source.parent.glob("part-*.mp3"))
+    segments = []
+    for i, (start, end) in enumerate(spans):
+        segments.extend(_read_segments(source.parent, i, start, end, clip=bool(ranges)))
+    return segments
+
+
+def _read_segments(folder: Path, index: int, offset: int, end_time: int, *, clip: bool) -> list[_Segment]:
+    parts = sorted(folder.glob(f"part-{index}-*.mp3"))
     # MP3 encoder padding alone can create one extra fragment at an exact boundary.
     if len(parts) > 1 and parts[-1].stat().st_size < 1536:
         parts.pop()
@@ -110,16 +127,26 @@ async def _split(source: Path) -> list[_Segment]:
     # Only read the times. Never treat the manifest as a source of paths.
     segments = []
     try:
-        with (source.parent / "segments.csv").open(encoding="utf-8", newline="") as manifest:
+        with (folder / f"segments-{index}.csv").open(encoding="utf-8", newline="") as manifest:
             rows = csv.reader(manifest)
             for part in parts:
                 name, start, end = next(rows)
                 begin_ms, end_ms = round(float(start) * 1000), round(float(end) * 1000)
                 if name != part.name or not 0 <= begin_ms < end_ms <= (_MAX_SECONDS + 1) * 1000:
                     raise SpeechError(_INVALID_AUDIO)
-                segments.append(_Segment(part, begin_ms, end_ms))
+                if clip:
+                    # Disregard the encoder's trailing padding when validating ASR timestamps.
+                    end_ms = min(end_ms, (end_time - offset) * 1000)
+                    if begin_ms >= end_ms:
+                        raise SpeechError(_INVALID_AUDIO)
+                segments.append(_Segment(part, offset * 1000 + begin_ms, offset * 1000 + end_ms))
     except (StopIteration, ValueError, OverflowError, csv.Error):
         raise SpeechError(_INVALID_AUDIO) from None
+    # Source durations can round up to a whole second. For a short clip a full
+    # second of tolerance could send nothing but the AAC/MP3 padding to ASR.
+    tolerance_ms = min(1000, (end_time - offset) * 250)
+    if clip and segments[-1].end_ms < end_time * 1000 - tolerance_ms:
+        raise SpeechError("视频音轨未覆盖所选时间区间，请检查时间范围后重试。")
     return segments
 
 
@@ -255,8 +282,14 @@ async def transcribe(
     precise: bool = False, completed: dict[int, str] | None = None,
     on_checkpoint: Callable[[int, str], Awaitable[None]] | None = None,
     model: str = DEFAULT_ASR_MODEL, base_url: str | None = None,
+    ranges: bilibili.Ranges = (),
 ) -> str:
     """Reuse verified segments. Report one-based progress only before new ASR calls."""
+    if ranges:
+        try:
+            bilibili.validate_ranges(ranges, 359999)
+        except bilibili.VideoError as exc:
+            raise SpeechError(str(exc)) from None
     completed = completed or {}
     fingerprint_model = f"{base_url}/{model}" if base_url else model if precise else _STANDARD
     lines = []
@@ -267,7 +300,7 @@ async def transcribe(
             # The transport never follows redirects or logs signed URLs via httpx's client logger.
             async with httpx.AsyncHTTPTransport(trust_env=False) as transport:
                 await _download(transport, audio_url, source)
-                parts = await _split(source)
+                parts = await _split(source, ranges)
                 # Reject stale checkpoints before any additional billable calls.
                 cached = {}
                 for index, entry in completed.items():

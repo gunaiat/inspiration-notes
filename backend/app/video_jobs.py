@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, speech, tasks, timestamps, user_models
@@ -20,6 +20,7 @@ from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
 from app.note_layout import format_note
 from app.video_preferences import Depth, WritingStyle
+from app.video_selection import Selection, correct
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -27,7 +28,7 @@ router = APIRouter(
 _jobs: dict[str, asyncio.Task] = {}
 
 
-class VideoInput(BaseModel):
+class VideoInput(Selection):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     url: str = Field(min_length=1, max_length=2048)
@@ -46,6 +47,21 @@ class VideoInput(BaseModel):
     # Accept old clients and encrypted checkpoints. Never fetch the video stream.
     auto_frames: bool = Field(default=False, exclude=True)
     source_note_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    expected_source_version: int | None = Field(default=None, ge=0)
+    fresh_audio: bool = False
+
+    @model_validator(mode="after")
+    def compatible_source(self):
+        if ((self.source_note_id and self.source_mode != "auto") or (self.source_mode == "asr" and not self.allow_asr)
+                or (self.expected_source_version is not None and not self.source_note_id)
+                or (self.fresh_audio and self.source_mode != "asr")):
+            raise ValueError("Conflicting transcript sources")
+        return self
+
+    async def resolve(self) -> bilibili.Video:
+        if not self.variant:
+            return await bilibili.resolve(self.url)
+        return await bilibili.resolve(self.url, source=self.source_mode, ranges=self.ranges)
 
     @field_validator("url")
     @classmethod
@@ -68,8 +84,8 @@ class _Request(BaseModel):
 
 
 def preset_for(p: VideoInput, config: user_models.ModelConfig, recognizer: user_models.ModelConfig) -> str | None:
-    if (config.base_url or recognizer.personal_asr or p.source_note_id or p.instructions
-            or not p.allow_asr or not p.precise_asr):
+    if (config.base_url or recognizer.personal_asr or p.source_note_id or p.instructions or p.glossary
+            or p.fresh_audio or not p.allow_asr or not p.precise_asr):
         return None
     return video_cache.preset_key(p.template_id, p.note_type, p.template, p.detail, p.prompt_version, p.style)
 
@@ -155,15 +171,35 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
         raise HTTPException(503, "请先在模型设置中配置生成模型。")
     if payload.cache_mode == "only":
         preset = preset_for(payload, config, recognizer)
-        snapshot = video_cache.lookup(payload.url, preset) if preset else None
+        snapshot = video_cache.matching(payload.url, preset, payload) if preset else None
         if not snapshot or not snapshot.markdown or not snapshot.model:
             raise HTTPException(409, "Cache unavailable")
     source = None
     if payload.source_note_id:
         source = note_sources.get(owner, payload.source_note_id)
-        if not source or not source.transcript or source.url != payload.url:
+        if not source or not source.transcript or source.url.removesuffix("?p=1") != payload.url.removesuffix("?p=1"):
             # Never silently switch a reuse request to billable transcription.
             raise HTTPException(409, "Source unavailable")
+        if payload.expected_source_version is not None and payload.expected_source_version != source.version:
+            raise HTTPException(409, "Source changed")
+        # The encrypted source and the task URL must remain identical on retries.
+        payload.url = source.url
+        if payload.ranges:
+            if (source.selection or payload.ranges[-1][1] > source.duration
+                    or source.kind == "asr" and not source.precise):
+                raise HTTPException(409, "Source unavailable")
+            try:
+                excerpt = bilibili.slice_transcript(source.transcript, payload.ranges)
+            except bilibili.VideoError:
+                raise HTTPException(409, "Empty selection") from None
+            if not excerpt.strip():
+                raise HTTPException(409, "Empty selection")
+            source = source.model_copy(update={"transcript": excerpt, "selection": payload.selection})
+        if payload.glossary:
+            try:
+                source = source.model_copy(update={"transcript": correct(source.transcript, payload.glossary)})
+            except bilibili.VideoError as exc:
+                raise HTTPException(422, str(exc)) from None
     work = _Work(payload, config, source, recognizer)
     # A complete cache hit is available even when the account has no paid calls left.
     if not work.preset or payload.cache_mode == "refresh":
@@ -297,11 +333,11 @@ def _save(
         video = bilibili.Video(source.title, source.url, source.duration)
         note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
                           precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version,
-                          timestamps=bool(work.payload.style and work.payload.style.timestamps))
+                          timestamps=bool(work.payload.style and work.payload.style.timestamps), selection=source.selection)
         if preset := work.preset:
             if not cached_model:
-                video_cache.publish(db, source, preset, model, markdown)
-            video_cache.remember_alias(db, work.payload.url, source.url)
+                video_cache.publish(db, source, preset, model, markdown, work.payload.variant)
+            video_cache.remember_alias(db, work.payload.url, source.url, work.payload.variant)
         message = video_cache.HIT if cached_model else "笔记已保存"
         checkpoints.finish(db, owner, task_id)
         db.execute(
@@ -328,7 +364,7 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
         return True
 
     # Hits never wait for another template being generated for this video.
-    previous = await run_in_threadpool(video_cache.lookup, work.payload.url, preset)
+    previous = await run_in_threadpool(video_cache.matching, work.payload.url, preset, work.payload)
     if await restore(previous):
         return
     if work.payload.cache_mode == "only":
@@ -337,10 +373,10 @@ async def _process(owner: str, task_id: str, work: _Work) -> None:
     if previous:
         canonical = previous.source.url
     else:
-        resolved = await bilibili.resolve(work.payload.url)
+        resolved = await work.payload.resolve()
         canonical = resolved.url
     async with video_cache.serialize(canonical):
-        cached = await run_in_threadpool(video_cache.lookup, canonical, preset)
+        cached = await run_in_threadpool(video_cache.matching, canonical, preset, work.payload)
         if await restore(cached):
             return
         if cached:
@@ -355,7 +391,7 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
     if source:
         video = bilibili.Video(source.title, source.url, source.duration, transcript=source.transcript)
     else:
-        video = resolved or await bilibili.resolve(payload.url)
+        video = resolved or await payload.resolve()
     text = video.transcript
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请重新提交视频并使用自动转写。")
@@ -381,12 +417,15 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
         asr = work.recognizer
         if not asr.api_key:
             raise speech.SpeechError("视频没有公开字幕，请在模型设置中配置语音识别或联系管理员。")
-        await progress("transcribing", "未找到公开字幕，正在提取音轨")
+        await progress("transcribing", "正在按选择提取音轨" if payload.source_mode == "asr" else "未找到公开字幕，正在提取音轨")
         text = await speech.transcribe(
             video.audio_url, api_key=asr.api_key, model=asr.model, base_url=asr.base_url,
             on_progress=recognize, precise=payload.precise_asr or asr.personal_asr,
             completed=work.asr, on_checkpoint=segment,
+            **({"ranges": payload.ranges} if payload.ranges else {}),
         )
+    if not source and payload.glossary:
+        text = correct(text, payload.glossary)
     if not text.strip() or len(text) > bilibili.MAX_TRANSCRIPT_CHARS:
         raise bilibili.VideoError("视频没有可用文字或原文超过可处理的上限，请选择其他视频或分 P。")
 
@@ -406,6 +445,7 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
             title=video.title, url=video.url, duration=video.duration, transcript=text,
             kind="captions" if video.transcript else "asr", template_id=payload.template_id,
             precise=not video.transcript and (payload.precise_asr or work.recognizer.personal_asr),
+            selection=payload.selection,
         )
     if not work.source or (work.preset and not work.chapters and not work.final):
         await run_in_threadpool(checkpoints.store, owner, task_id, "source", source.model_dump_json())

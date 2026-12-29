@@ -5,6 +5,7 @@ import NoteQuality from './NoteQuality'
 import Transcript from './TranscriptPanel'
 import { videoUrl } from './videoLink'
 import { timedCues } from './videoTimeline'
+import { selectionLabel } from './videoSelection'
 import './videoReader.css'
 
 interface Props extends Pick<Note, 'id' | 'title' | 'content' | 'model'> {
@@ -19,7 +20,8 @@ interface Props extends Pick<Note, 'id' | 'title' | 'content' | 'model'> {
 export default function VideoReader({ id, title, content, model, source, onGenerate, account, onSource, blocked, onLocate }: Props) {
   const [transcript, setTranscript] = useState(false)
   const cues = useMemo(() => timedCues(source.transcript), [source.transcript])
-  const url = videoUrl(source.url)
+  const selection = selectionLabel(source.selection)
+  const url = videoUrl(source.url, selection ? cues[0]?.seconds : undefined)
 
   return <div className="study">
     <div className="study-controls">
@@ -27,7 +29,8 @@ export default function VideoReader({ id, title, content, model, source, onGener
         <button aria-pressed={!transcript} onClick={() => setTranscript(false)}>AI 笔记</button>
         <button aria-pressed={transcript} onClick={() => setTranscript(true)}>原文字幕</button>
       </div>
-      {url && <a href={url} target="_blank" rel="noreferrer noopener" title={source.title}>B 站原视频 ↗</a>}
+      {url && <a href={url} target="_blank" rel="noreferrer noopener" title={selection || source.title}>
+        {selection ? '视频片段 · ' + selection.split('、')[0] + (selection.includes('、') ? ' 等' : '') : 'B 站原视频'} ↗</a>}
       <NoteQuality source={source} content={content} onLocate={onLocate} blocked={blocked} />
       <button className="text-button" disabled={blocked} onClick={onGenerate}>{source.transcript ? '换模板生成' : '重新解析'}</button>
     </div>
