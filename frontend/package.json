@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "tsc src/transcript.ts src/noteTemplates.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts src/videoTypes.ts src/videoLink.ts src/tasksApi.ts src/modelApi.ts src/library.ts src/videoTimeline.ts src/chatApi.ts src/noteReview.ts src/batchApi.ts src/organizationApi.ts src/knowledgeApi.ts src/noteDiagnostics.ts src/versionDiff.ts src/noteSections.ts src/aiEditApi.ts src/courseApi.ts src/videoSelection.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
+    "test": "tsc src/transcript.ts src/noteTemplates.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts src/videoTypes.ts src/videoLink.ts src/localMediaApi.ts src/tasksApi.ts src/modelApi.ts src/library.ts src/videoTimeline.ts src/chatApi.ts src/noteReview.ts src/batchApi.ts src/organizationApi.ts src/knowledgeApi.ts src/noteDiagnostics.ts src/versionDiff.ts src/noteSections.ts src/aiEditApi.ts src/courseApi.ts src/videoSelection.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -107,7 +107,7 @@ function batch(data: Batch | null): Batch | null {
 export const batchApi = {
   async preview(account: string, input: GenerateTaskInput, version: number, signal: AbortSignal): Promise<BatchPart[]> {
     const parts = await request(account, '/preview', input, version, signal)
-    if (!Array.isArray(parts) || !parts.length || !parts.every(validPart)) throw new Error('未获取到有效的分 P 信息。')
+    if (!Array.isArray(parts) || !parts.length || !parts.every(validPart)) throw new Error('未获取到有效的视频信息。')
     return parts
   },
   async create(account: string, options: GenerateTaskInput, parts: BatchPart[], version: number, folder?: string) {

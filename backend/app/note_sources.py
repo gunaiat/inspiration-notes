@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app import bilibili, notes
+from app import bilibili, media, notes
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -98,9 +98,7 @@ def save(
     detail: str | None = None, prompt_version: int | None = None, timestamps: bool = False, selection: str = "",
 ) -> None:
     """Insert in the caller's note transaction. Never retain temporary media URLs."""
-    url = bilibili.validate_url(video.url)
-    if not url.startswith("https://www.bilibili.com/video/BV"):
-        raise ValueError("Expected a resolved Bilibili video")
+    url = media.resolved(video.url)
     _ensure_table(db)
     result = db.execute(
         """INSERT INTO note_sources (note_id, owner_id, url, title, duration, transcript, kind, template_id, precise,

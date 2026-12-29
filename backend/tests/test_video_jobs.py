@@ -802,6 +802,89 @@ def test_previewed_alias_can_be_reopened_after_metadata_expires_offline(clients,
     assert bob.get(STATUS).json()["calls"] == 0
 
 
+def test_external_preview_batch_course_and_cache_keep_video_id(clients, monkeypatch):
+    from app import platforms, video_preview
+
+    alice, bob, _ = clients
+    monkeypatch.setattr(video_preview, "_recent", {})
+    first, second = ["https://www.youtube.com/watch?v=" + c * 11 for c in ("a", "b")]
+
+    async def metadata(url):
+        return bilibili.Metadata(url[-1], "老师", "", (bilibili.Part(1, url[-1], 240, url),)), 1
+
+    monkeypatch.setattr(platforms, "metadata", AsyncMock(side_effect=metadata))
+    resolve = AsyncMock(return_value=bilibili.Video("a", first, 240, transcript="[00:00:03] 公开字幕"))
+    monkeypatch.setattr(platforms, "resolve", resolve)
+    alias = "https://youtu.be/aaaaaaaaaaa?si=private"
+
+    def preview(url):
+        return alice.post("/api/tasks/preview", headers=ALICE, json={**STANDARD, "url": url}).json()
+
+    assert preview(alias)["url"] == first
+    assert preview(second)["title"] == "b"
+    item = finished(alice, submit(alice, url=alias))
+    assert item["status"] == "completed" and item["url"] == first
+    assert [s["stage"] for s in item["stages"]] == ["resolve", "write", "save"]
+    assert preview(first)["notes"][0]["id"] == item["note_id"]
+    assert not preview(second)["notes"] and preview(second)["cache"] == "none"
+    plan = alice.post("/api/video-batches/preview", headers={**ALICE, "X-Expected-Model-Version": "0"},
+                      json={**STANDARD, "url": alias}).json()
+    assert len(plan) == 1 and plan[0]["url"] == first and plan[0]["existing"] and plan[0]["free"]
+    course = alice.post("/api/courses", headers=ALICE, json={"url": alias}).json()
+    assert course["lessons"][0]["url"] == first and course["lessons"][0]["note_id"] == item["note_id"]
+    reused = finished(bob, submit(bob, BOB, url=first, cache_mode="only"))
+    assert reused["message"] == video_cache.HIT and reused["note_id"] != item["note_id"]
+    assert [s["stage"] for s in reused["stages"]] == ["resolve", "save"]
+    resolve.assert_awaited_once_with(first)
+    bilibili.resolve.assert_not_awaited()
+    assert bob.get(STATUS).json()["calls"] == 0
+
+
+def test_solo_pause_is_private_and_retains_source_and_time(clients):
+    alice, bob, _ = clients
+    entered = Event()
+    original = bailian.stream.side_effect
+
+    async def hold(**kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+        yield
+
+    bailian.stream.side_effect = hold
+    path = start(alice)
+    try:
+        assert entered.wait(4)
+        assert bob.post(path + "/pause", headers=BOB).status_code == 404
+        assert alice.post(path + "/pause", headers=BOB).status_code == 409
+        paused = alice.post(path + "/pause", headers=ALICE).json()
+        assert paused["status"] == "paused" and paused["resumable"]
+        assert paused["stages"][-1]["stage"] == "write" and not paused.get("needs_file")
+        assert not alice.get("/api/notes").json()
+        video_jobs._recover()
+        assert alice.get(path).json() == paused
+    finally:
+        bailian.stream.side_effect = original
+    assert alice.post(path + "/resume", headers=ALICE).status_code == 202
+    item = finished(alice, path)
+    assert item["status"] == "completed" and item["elapsed_seconds"] >= paused["elapsed_seconds"]
+    assert alice.get(STATUS).json()["calls"] == 1
+    bilibili.resolve.assert_awaited_once()
+    assert alice.delete(path, headers=ALICE).status_code == 204
+    with closing(connect()) as db:
+        assert not db.execute("SELECT 1 FROM video_activity WHERE task_id=?", (item["id"],)).fetchone()
+
+
+def test_network_recovery_only_before_billable_work(clients):
+    alice = clients[0]
+    bilibili.resolve.side_effect = [bilibili.ConnectionFailure("连接超时"), CAPTIONS]
+    bailian.stream.side_effect = bailian.GenerationError("模型服务请求受限，请检查额度。")
+    failed = finished(alice, start(alice))
+    assert failed["status"] == "failed" and failed["error_code"] == "quota"
+    assert failed["stages"][-1]["stage"] == "write"
+    assert bilibili.resolve.await_count == 2
+    bailian.stream.assert_called_once()
+
+
 def test_cache_rewrites_independent_copies_and_never_reads_user_edits(clients, monkeypatch):
     alice, bob, _ = clients
     bilibili.resolve.return_value = AUDIO

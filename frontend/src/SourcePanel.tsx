@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { tasksApi, type Dictionary, type TranscriptChoices } from './tasksApi'
 import { checkClips, glossaryError, parseTime, type RangeDraft, type SourceChoice } from './videoSelection'
 import { formatTime } from './videoTimeline'
+import type { UploadedMedia } from './localMediaApi'
 import './sourcePanel.css'
 
 interface Props {
@@ -11,7 +12,9 @@ interface Props {
   cached: boolean
   choice: SourceChoice
   update: (next: SourceChoice) => void
-  createCourse: () => void
+  media?: UploadedMedia
+  createCourse?: () => void
+  importMedia?: () => void
 }
 
 function TermEditor({ account, value, change }: { account: string; value: string; change: (next: string) => void }) {
@@ -58,7 +61,7 @@ function TermEditor({ account, value, change }: { account: string; value: string
   </div>
 }
 
-function Windows({ clips, duration, change }: { clips: RangeDraft[]; duration: number; change: (next: RangeDraft[]) => void }) {
+function Windows({ clips, duration, change, local }: { clips: RangeDraft[]; duration: number; change: (next: RangeDraft[]) => void; local: boolean }) {
   const { ranges, total, error } = checkClips(clips, duration)
   const max = Math.min(duration || 359999, 359999)
   function update(index: number, which: number, text: string) {
@@ -75,7 +78,7 @@ function Windows({ clips, duration, change }: { clips: RangeDraft[]; duration: n
     <div className="source-line">
       <strong>生成范围</strong>
       <div className="source-toggle" role="group" aria-label="生成范围">
-        <button type="button" aria-pressed={!clips.length} onClick={() => change([])}>完整视频</button>
+        <button type="button" aria-pressed={!clips.length} onClick={() => change([])}>{local ? '完整文件' : '完整视频'}</button>
         <button type="button" aria-pressed={!!clips.length} onClick={() => { if (!clips.length) change([['00:00:00', formatTime(Math.min(max, 7200))]]) }}>指定区间</button>
       </div>
       {!!clips.length && !error && <span>已选 {formatTime(total)} · 合并为一篇</span>}
@@ -94,15 +97,17 @@ function Windows({ clips, duration, change }: { clips: RangeDraft[]; duration: n
       </div>)}
       <div className="source-line">
         <button type="button" className="text-button" disabled={!!error || clips.length >= 10 || total >= 7200 || (ranges.at(-1)?.[1] ?? 0) >= max} onClick={add}>＋ 添加区间</button>
-        <small>按顺序选择，最多 10 段，合计不超过 2 小时。原文保留视频时间。</small>
+        <small>按顺序选择，最多 10 段，合计不超过 2 小时。原文保留原始时间。</small>
       </div>
       {error && <div role="alert" className="source-error">{error}</div>}
     </>}
   </div>
 }
 
-export default function SourcePanel({ account, url, duration, choice, cached, update, createCourse }: Props) {
+export default function SourcePanel({ account, url, duration, choice, cached, update, createCourse, importMedia, media }: Props) {
   const { mode, glossary, clips } = choice
+  const captions = media ? '内置字幕' : '公开字幕'
+  const hasAudio = !media || media.has_audio
   const [showTerms, setShowTerms] = useState(!!glossary)
   const [peek, setPeek] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -139,9 +144,9 @@ export default function SourcePanel({ account, url, duration, choice, cached, up
         const entry = result?.saved.find(item => 'note:' + item.note_id === next)
         update({ ...choice, mode: next, version: entry?.version, fresh: false })
       }}>
-        <option value="auto">智能选择 · 优先公开字幕</option>
-        {result?.tracks.map(track => <option key={track.id} value={track.id}>{track.language} · {track.automatic ? 'AI 字幕' : '人工字幕'}</option>)}
-        <option value="asr">使用语音转写 · 跳过字幕</option>
+        <option value="auto">{media && !media.has_subtitles ? '智能选择 · 语音转写' : '智能选择 · 优先' + captions}</option>
+        {result?.tracks.map(track => <option key={track.id} value={track.id}>{track.language}{!media && (track.automatic ? ' · AI 字幕' : ' · 人工字幕')}</option>)}
+        {hasAudio && <option value="asr">使用语音转写 · 跳过字幕</option>}
         {result?.saved.map(s => <option key={s.note_id} value={'note:' + s.note_id}>复用我的原文 · {s.title}</option>)}
         {missing && <option value={mode}>已选原文 · {loading ? '检测中' : '暂无样例'}</option>}
       </select>
@@ -149,27 +154,28 @@ export default function SourcePanel({ account, url, duration, choice, cached, up
         onClick={() => setPeek(!peek)}>{peek ? '收起预览' : '预览原文'}</button>
       <button type="button" className="text-button" aria-expanded={showTerms}
         onClick={() => setShowTerms(!showTerms)}>术语词典{glossary.trim() ? ' · 已启用' : ''}</button>
-      <button type="button" className="text-button source-course" onClick={createCourse}>建为课程 ↗</button>
+      {createCourse && <button type="button" className="text-button source-course" onClick={createCourse}>建为课程 ↗</button>}
     </div>
     <div className="source-summary" role="status">
-      {error ? '请先检查时间范围。' : loading ? '正在检测公开字幕…' :
-        result?.error || (result?.tracks.length ? '检测到 ' + result.tracks.length + ' 条可用公开字幕。' : '未检测到可用的公开字幕。')}
+      {error ? '请先检查时间范围。' : loading ? '正在检测' + captions + '…' :
+        result?.error || (result?.tracks.length ? '检测到 ' + result.tracks.length + ' 条可用' + captions + '。' : '未检测到可用的' + captions + '。')}
       {(result?.error || missing || mode.startsWith('note:')) && <button type="button" className="text-button"
         onClick={() => { update({ ...choice, mode: 'auto', version: undefined, fresh: false }); setRetry(n => n + 1) }}>重新检测</button>}
       {saved ? '使用这篇笔记保存的原文，不重新转写。' : cached ? '优先复用系统缓存。' :
-        mode === 'asr' ? '将音频发送给语音模型，可能产生转写费用。' :
+        result?.error && importMedia ? <button className="text-button" type="button" onClick={importMedia}>改用本地音视频 →</button> :
+        !hasAudio ? '此文件没有音轨，仅能使用内置字幕或已保存的原文。' : mode === 'asr' ? '将音频发送给语音模型，可能产生转写费用。' :
         mode === 'auto' ? '没有字幕时将自动转写，可能产生费用。' : '所选字幕不可用时会停止，不自动转写。'}
     </div>
-    {mode === 'asr' && <label className="force-audio">
+    {!media && mode === 'asr' && <label className="force-audio">
       <input type="checkbox" checked={!!choice.fresh} onChange={event => update({ ...choice, fresh: event.target.checked })} />
       强制重新转写，不使用缓存
     </label>}
     {!loading && missing && <p className="source-error">当前选择没有可预览的内容，请检查时间范围或切换原文。</p>}
     {peek && !loading && !error && sample && <div className="source-sample">
-      <strong>{saved ? '已保存原文节选' : '公开字幕节选'}{cached && !saved && ' · 缓存原文可能与当前字幕有差异'}</strong>
+      <strong>{saved ? '已保存原文节选' : captions + '节选'}{cached && !saved && ' · 缓存原文可能与当前字幕有差异'}</strong>
       <p>{sample}</p>
     </div>}
     {showTerms && <TermEditor account={account} value={glossary} change={glossary => update({ ...choice, glossary })} />}
-    <Windows clips={clips} duration={duration} change={clips => update({ ...choice, clips })} />
+    <Windows clips={clips} duration={duration} change={clips => update({ ...choice, clips })} local={!!media} />
   </section>
 }

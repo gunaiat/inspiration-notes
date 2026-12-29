@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type VideoSource } from './notesApi'
-import { videoUrl } from './videoLink'
+import { isLocalMedia, platformName, videoUrl } from './videoLink'
 import { formatTime, matchingCues, type Cue } from './videoTimeline'
 
 interface Props {
@@ -20,12 +20,17 @@ function highlight(text: string, query: string) {
 const CueList = memo(function CueList({ rows, query, edit, source }: {
   rows: ReturnType<typeof matchingCues>; query: string; edit: (index: number) => void; source: string
 }) {
-  return <ol>{rows.map(({ seconds, text, index }) => <li key={index}>
-    <a className="cue-jump" href={videoUrl(source, seconds)} target="_blank" rel="noreferrer noopener"
-      title="在 B 站跳转至此处"><time>{formatTime(seconds)}</time></a>
-    <span>{highlight(text, query)}</span>
-    <button className="text-button cue-edit" aria-label={'校对第 ' + (index + 1) + ' 条字幕'} onClick={() => edit(index)}>校对</button>
-  </li>)}</ol>
+  const platform = platformName(source)
+  return <ol>{rows.map(({ seconds, text, index }) => {
+    const href = videoUrl(source, seconds)
+    return <li key={index}>
+      {href ? <a className="cue-jump" href={href} target="_blank" rel="noreferrer noopener"
+        title={'在 ' + platform + ' 跳转至此处'}><time>{formatTime(seconds)}</time></a>
+        : <time className="cue-jump">{formatTime(seconds)}</time>}
+      <span>{highlight(text, query)}</span>
+      <button className="text-button cue-edit" aria-label={'校对第 ' + (index + 1) + ' 条字幕'} onClick={() => edit(index)}>校对</button>
+    </li>
+  })}</ol>
 })
 
 function Correction({ index, account, id, source, cue, onSource, close }: Pick<Props, 'account' | 'id' | 'source' | 'onSource'> & {
@@ -76,7 +81,7 @@ export default function TranscriptPanel({ source, cues, account, id, onSource }:
   const [notice, setNotice] = useState('')
   const query = filter.trim()
   const rows = useMemo(() => matchingCues(cues, query), [cues, query])
-  const kind = source.kind === 'captions' ? '公开字幕' : source.precise ? '句级转写' : '分段转写'
+  const kind = source.kind === 'captions' ? isLocalMedia(source.url) ? '内置字幕' : '公开字幕' : source.precise ? '句级转写' : '分段转写'
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), 3000)

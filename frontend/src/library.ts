@@ -3,8 +3,9 @@ import { isRunning, type Task } from './tasksApi.js'
 import { clearProgress } from './videoTimeline.js'
 import { descendants, type Folder, type OrganizationItem, type Selected } from './organizationApi.js'
 import { videoTypes } from './videoTypes.js'
+import { isLocalMedia, platformName, videoUrl } from './videoLink.js'
 
-export type LibraryFilter = 'all' | 'notes' | 'tasks' | 'active' | 'favorites'
+export type LibraryFilter = 'all' | 'notes' | 'tasks' | 'active' | 'paused' | 'favorites'
 export interface Entry {
   id: string
   note?: Note
@@ -37,7 +38,7 @@ export function buildLibrary(notes: Note[], tasks: Task[], items: OrganizationIt
     if (note) remaining.delete(note.id)
     return {
       id: 'task-' + task.id, note, task, time: note?.updated_at ?? task.created_at,
-      title: note?.title || task.title || task.url,
+      title: note?.title || task.title || (isLocalMedia(task.url) ? '音视频文件' : task.url),
     }
   })
   for (const note of remaining.values()) rows.push({ id: 'note-' + note.id, note, title: note.title, time: note.updated_at })
@@ -70,6 +71,7 @@ export function filterLibrary(rows: Entry[], filter: LibraryFilter, query: strin
     const { note, task, meta, time } = row
     if ((filter === 'notes' && !note) || (filter === 'tasks' && !task)) return false
     if (filter === 'active' && (!task || !isRunning(task))) return false
+    if (filter === 'paused' && task?.status !== 'paused') return false
     if (filter === 'favorites' && !meta?.favorite) return false
     if (options.folder === 'unfiled' && (!note || meta?.folder_id)) return false
     if (group && (!meta?.folder_id || !group.has(meta.folder_id))) return false
@@ -78,7 +80,7 @@ export function filterLibrary(rows: Entry[], filter: LibraryFilter, query: strin
     if (options.type && options.type !== noteType(row)) return false
     if ((options.from || options.to) && (Date.parse(time) < start || Date.parse(time) > end)) return false
     return !term || [note?.title, note?.model ?? task?.model, task?.title, noteType(row), task?.url, meta?.url,
-      ...(meta?.tags ?? []), note?.content]
+      platformName(task?.url ?? meta?.url ?? ''), ...(meta?.tags ?? []), note?.content]
       .some((field) => field?.toLowerCase().includes(term))
   })
 }
@@ -92,6 +94,8 @@ export function groupVersions(rows: Entry[], group: boolean) {
     if (match && url) {
       const part = new URL(url).searchParams.get('p') || '1'
       if (/^[1-9]\d*$/.test(part)) key = match[1] + ':' + part
+    } else if (group && row.note && url && (videoUrl(url) || isLocalMedia(row.meta?.url || row.task?.url))) {
+      key = url
     }
     const existing = versions.get(key)
     if (existing && row.meta?.primary) existing.unshift(row)

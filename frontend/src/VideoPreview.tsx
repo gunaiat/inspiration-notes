@@ -3,7 +3,7 @@ import { tasksApi, type GenerateTaskInput, type VideoPreview } from './tasksApi'
 import { formatTime } from './videoTimeline'
 import { formatDate } from './library'
 import { videoTypes } from './videoTypes'
-import { supportedLink } from './videoLink'
+import { isLocalMedia, platformName, supportedLink } from './videoLink'
 
 interface Check {
   key: string
@@ -21,7 +21,7 @@ export function usePreview(account: string, version: number | undefined, input: 
   const type = videoTypes.find((t) => t.id === input.template_id)
   const custom = !!input.instructions.trim() || !!input.glossary?.trim() || !!input.fresh_audio
   const video = JSON.stringify([account, url])
-  const key = !source_note_id && supportedLink(url) && version !== undefined
+  const key = !source_note_id && (supportedLink(url) || isLocalMedia(url)) && version !== undefined
     ? JSON.stringify([account, version, url, type?.id, custom, model_mode, detail, prompt_version, writing, source_mode, ranges, refresh, retry])
     : ''
 
@@ -56,9 +56,12 @@ export default function PreviewCard({ data, onOpen, onSelect, onRetry }: {
   onRetry: () => void
 }) {
   const [broken, setBroken] = useState('')
-  const cover = data.cover !== broken && /^https:\/\/i\d\.hdslb\.com\/bfs\//.test(data.cover)
+  const local = isLocalMedia(data.url)
+  const cover = data.cover !== broken && (/^https:\/\/i\d\.hdslb\.com\/bfs\//.test(data.cover)
+    || /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg$/.test(data.cover))
+  if (local && !data.notes.length) return null
   return <section className="video-preview" aria-label="视频预览">
-    <div className="preview-top">
+    {!local && <div className="preview-top">
       <div className="preview-cover">
         {cover ? <img src={data.cover} referrerPolicy="no-referrer" alt="" onError={() => setBroken(data.cover)} />
           : <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -69,7 +72,7 @@ export default function PreviewCard({ data, onOpen, onSelect, onRetry }: {
       </div>
       <div className="preview-summary">
         <strong>{data.title}</strong>
-        <div>{data.author && <span>UP 主 · {data.author}</span>}
+        <div><span>{platformName(data.url)}</span>{data.author && <span>作者 · {data.author}</span>}
           {data.parts.length > 1 && <span>共 {data.parts.length} P</span>}
           {data.offline && <span>来自本地记录 <button type="button" className="text-button" onClick={onRetry}>重新解析</button></span>}
         </div>
@@ -83,9 +86,9 @@ export default function PreviewCard({ data, onOpen, onSelect, onRetry }: {
           </option>)}
         </select>}
       </div>
-    </div>
+    </div>}
     {!!data.notes.length && <details className="preview-notes">
-      <summary>你已保存该视频的 {data.notes.length} 篇笔记<span>查看已有笔记</span></summary>
+      <summary>你已保存该{local ? '文件' : '视频'}的 {data.notes.length} 篇笔记<span>查看已有笔记</span></summary>
       {data.notes.map(note => <button key={note.id} type="button" onClick={() => onOpen(note.id)}>
         <strong>{note.title}</strong>
         <span>{videoTypes.find(type => type.id === note.template_id)?.name ?? '笔记'} · {note.model && note.model + ' · '}{formatDate(note.updated_at)} ↗</span>
