@@ -103,9 +103,10 @@ async def _public(site: str, url: str) -> _Public:
     info = await extract(url, site)
     expected = url.removeprefix(_BASE[site]).rstrip("/")
     if (not isinstance(info, dict) or info.get("_type", "video") != "video" or str(info.get("id")) != expected
-            or info.get("availability") not in (None, "public") or info.get("is_live") or info.get("is_private")
-            or info.get("live_status") not in (None, "not_live", "was_live") or info.get("has_drm")):
+            or info.get("is_live") or info.get("live_status") not in (None, "not_live", "was_live")):
         raise bilibili.VideoError(_LIMITED)
+    if info.get("availability") not in (None, "public") or info.get("is_private") or info.get("has_drm"):
+        raise bilibili.AccessRestricted(_LIMITED)
     duration = info.get("duration")
     # Some extractors (e.g. XiaoHongShu) report duration per format only.
     if not duration and isinstance(info.get("formats"), list):
@@ -140,9 +141,13 @@ async def course_catalog(url: str) -> tuple[str, tuple[bilibili.Part, ...]]:
 
 def _audio(video: _Public) -> str:
     choices = []
+    restricted = False
     formats = video.info.get("formats")
     for fmt in formats if isinstance(formats, list) else ():
-        if not isinstance(fmt, dict) or fmt.get("has_drm") or fmt.get("acodec") == "none":
+        if not isinstance(fmt, dict) or fmt.get("acodec") == "none":
+            continue
+        if fmt.get("has_drm"):
+            restricted = True
             continue
         if (fmt.get("protocol") not in (None, "https") or fmt.get("fragments") or fmt.get("manifest_url")
                 or fmt.get("ext") not in ("mp4", "m4a", "webm", None)):
@@ -156,6 +161,8 @@ def _audio(video: _Public) -> str:
         if size <= media_http.MAX_BYTES:
             choices.append((fmt.get("vcodec") != "none", size, url))
     if not choices:
+        if restricted:
+            raise bilibili.AccessRestricted("平台音轨受保护，未找到可直接读取的公开音轨，请改用可用字幕或导入本地文件。")
         raise bilibili.VideoError("平台未提供可直接读取的公开音轨，请改用可用字幕或导入本地文件。")
     return min(choices)[2]
 
@@ -200,7 +207,8 @@ def _cues(data: bytes, ext: str) -> list[dict]:
             if not isinstance(evt, dict) or not evt.get("segs"):
                 continue
             text = "".join(s.get("utf8", "") for s in evt["segs"])
-            cues.append({"from": evt["tStartMs"] / 1000, "content": text})
+            start = evt.get("tStartMs")
+            cues.append({"from": start / 1000 if type(start) in (int, float) else None, "content": text})
         return cues
     cues = []
     for block in re.split(r"\n[ \t]*\n", data.decode("utf-8-sig").replace("\r\n", "\n")):
@@ -209,17 +217,25 @@ def _cues(data: bytes, ext: str) -> list[dict]:
             start = int(match[1] or 0) * 3600 + int(match[2]) * 60 + int(match[3])
             text = html.unescape(re.sub(r"<[^>\n]{1,200}>", "", block[match.end():]))
             cues.append({"from": start, "content": text})
+        elif "-->" in block:
+            # Count malformed cue times without dropping the rest of the track.
+            cues.append({})
     return cues
 
 
-async def _captions(video: _Public, ranges: bilibili.Ranges, source: str, *, preview: bool):
+async def _captions(
+    video: _Public, ranges: bilibili.Ranges, source: str, *, preview: bool, inspection: bilibili.Inspection | None = None,
+    preferred_only: bool = False,
+):
     if ranges or not preview:
         bilibili.validate_ranges(ranges, video.duration)
-    result = []
+    result = inspection.tracks if inspection else []
+    tracks = _tracks(video)
+    candidates = tracks[:1] if preferred_only else tracks
     failed = None
     try:
         async with asyncio.timeout(24):
-            for track_id, lang, auto, ext, url in _tracks(video):
+            for track_id, lang, auto, ext, url in candidates:
                 if source not in ("auto", track_id):
                     continue
                 try:
@@ -227,16 +243,26 @@ async def _captions(video: _Public, ranges: bilibili.Ranges, source: str, *, pre
                 except bilibili.ConnectionFailure as exc:
                     failed = exc
                     continue
+                except bilibili.AccessRestricted as exc:
+                    if inspection:
+                        inspection.failure = exc
+                    continue
                 except bilibili.VideoError:
                     continue
                 try:
                     cues = _cues(data, ext)
-                    text = bilibili._transcript({"body": cues}, video.duration, ranges, preview=preview)
+                    text, invalid = bilibili._transcript(
+                        {"body": cues}, video.duration, ranges, preview=preview and inspection is None,
+                    )
                     text.encode("utf-8")
                 except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
                     continue
                 if text:
-                    result.append(bilibili.CaptionTrack(track_id, lang, auto, text))
+                    track = bilibili.CaptionTrack(track_id, lang, auto, text)
+                    if inspection:
+                        inspection.add(track, invalid, video.duration, ranges)
+                    else:
+                        result.append(track)
                     if not preview:
                         break
     except TimeoutError:
@@ -248,6 +274,8 @@ async def _captions(video: _Public, ranges: bilibili.Ranges, source: str, *, pre
         raise failed
     if not result and source != "auto":
         raise bilibili.VideoError("所选字幕不可用或在指定区间内没有内容，请重新预览字幕或选择语音转写。")
+    if inspection and preferred_only and len(tracks) > 1:
+        inspection.mark_partial()
     return tuple(result)
 
 
@@ -263,6 +291,27 @@ async def caption_tracks(url: str, *, ranges: bilibili.Ranges = ()) -> tuple[bil
         except bilibili.VideoError:
             raise bilibili.VideoError("能读取视频信息，但未找到可用的公开字幕或音轨。请导入本地文件或字幕。") from None
     return tracks
+
+
+async def inspect_sources(
+    url: str, *, ranges: bilibili.Ranges = (), preferred_only: bool = False,
+) -> bilibili.Inspection:
+    site, clean = _normalize(url)
+    if site == "bilibili":
+        return await bilibili.inspect_sources(url, ranges=ranges, preferred_only=preferred_only)
+    video = await _public(site, clean)
+    if ranges:
+        bilibili.validate_ranges(ranges, video.duration)
+    result = bilibili.Inspection()
+    try:
+        _audio(video)
+        result.audio = "available"
+    except bilibili.VideoError as exc:
+        result.audio = "unavailable"
+        if isinstance(exc, bilibili.AccessRestricted):
+            result.failure = exc
+    await _captions(video, ranges, "auto", preview=True, inspection=result, preferred_only=preferred_only)
+    return result
 
 
 async def resolve(url: str, *, source: str = "auto", ranges: bilibili.Ranges = ()) -> bilibili.Video:

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
-import { tasksApi, type Dictionary, type TranscriptChoices } from './tasksApi'
-import { checkClips, glossaryError, parseTime, type RangeDraft, type SourceChoice } from './videoSelection'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { tasksApi, type Dictionary, type Inspection, type Quality } from './tasksApi'
+import { checkClips, glossaryError, parseTime, type RangeDraft, type Segment, type SourceChoice } from './videoSelection'
+import { blockedVerdict, sourceVerdict } from './sourceInspection'
+import { QualityReport, SourceSummary } from './SourceAssessment'
 import { formatTime } from './videoTimeline'
 import type { UploadedMedia } from './localMediaApi'
 import './sourcePanel.css'
@@ -13,6 +15,13 @@ interface Props {
   choice: SourceChoice
   update: (next: SourceChoice) => void
   media?: UploadedMedia
+  subtitle?: {sample: string; quality: Quality | null; audio: boolean}
+  modelName?: string
+  cacheKind?: 'none' | 'full' | 'source'
+  onRepair?: (ranges: Segment[], track: string) => void
+  repair?: Segment[]
+  onBlocked?: (blocked: boolean) => void
+  speechReady?: boolean
   createCourse?: () => void
   importMedia?: () => void
 }
@@ -104,78 +113,134 @@ function Windows({ clips, duration, change, local }: { clips: RangeDraft[]; dura
   </div>
 }
 
-export default function SourcePanel({ account, url, duration, choice, cached, update, createCourse, importMedia, media }: Props) {
-  const { mode, glossary, clips } = choice
-  const captions = media ? '内置字幕' : '公开字幕'
-  const hasAudio = !media || media.has_audio
-  const [showTerms, setShowTerms] = useState(!!glossary)
-  const [peek, setPeek] = useState(false)
-  const [retry, setRetry] = useState(0)
-  const [result, setResult] = useState<TranscriptChoices>()
-  const [loading, setLoading] = useState(true)
-  const { ranges, error } = checkClips(clips, duration)
-  const key = error ? '' : JSON.stringify(ranges)
-
+function useInspection(account: string, url: string, ranges: string, retry: number) {
+  const [last, setLast] = useState<{ key: string; data: Inspection }>()
+  const lastRetry = useRef(retry)
+  const key = ranges && JSON.stringify([account, url, ranges, retry])
   useEffect(() => {
+    const refresh = lastRetry.current !== retry
+    lastRetry.current = retry
     if (!key) return
     const controller = new AbortController()
     const { signal } = controller
-    setLoading(true)
     const delay = window.setTimeout(async () => {
       try {
-        const next = await tasksApi.tracks(account, url, JSON.parse(key), signal)
-        if (!signal.aborted) setResult(next)
+        const data = await tasksApi.inspect(account, url, JSON.parse(ranges), signal, { refresh })
+        if (!signal.aborted) setLast({ key, data })
       } catch (err) {
-        if (!signal.aborted) setResult({ tracks: [], saved: [], error: err instanceof Error ? err.message : '字幕检测失败。' })
-      } finally { if (!signal.aborted) setLoading(false) }
-    }, 450)
+        if (!signal.aborted) setLast({ key, data: {
+          tracks: [], saved: [], status: 'unknown', audio: 'unknown', quality: {},
+          error: err instanceof Error ? err.message : '暂时无法检测来源。',
+        } })
+      }
+    }, refresh ? 0 : 450)
     return () => { controller.abort(); window.clearTimeout(delay) }
-  }, [account, url, key, retry])
+  }, [account, url, key, ranges, retry])
+  return last?.key === key ? last.data : undefined
+}
 
-  const selected = result?.tracks.find(t => t.id === mode)
+export default function SourcePanel({ account, url, duration, choice, cached, update, createCourse, importMedia, media,
+  subtitle, modelName, cacheKind, onRepair, repair = [], onBlocked, speechReady = true }: Props) {
+  const { mode, glossary, clips } = choice
+  const usingPublic = mode.startsWith('public:')
+  const captions = subtitle ? '上传字幕' : media && !usingPublic ? '内置字幕' : '公开字幕'
+  const [showTerms, setShowTerms] = useState(!!glossary)
+  const [peek, setPeek] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [showLink, setShowLink] = useState(false)
+  const { ranges, error } = checkClips(clips, duration)
+  const scope = error || subtitle ? '' : JSON.stringify(ranges)
+  // A linked file works on its own. Only query the platform if the user wants its captions.
+  const offerLink = media?.has_audio && media.url !== url && !subtitle
+  const checkLink = !media || offerLink && (usingPublic || showLink)
+  const file = useInspection(account, media?.url ?? '', media ? scope : '', retry)
+  const online = useInspection(account, url, checkLink ? scope : '', retry)
+  const loaded = media ? file : online
+  // A linked file supplies content only. Its saved transcripts belong to a different source.
+  let result = usingPublic && !online ? undefined : loaded
+  if (subtitle?.sample) {
+    result = {
+      tracks: [], saved: [], quality: {}, status: 'captions', error: '',
+      audio: !subtitle.audio ? 'unavailable' : media?.has_audio ? 'available' : 'unknown',
+    }
+  } else if (result && media && url !== media.url) {
+    result = { ...result, saved: [] }
+    if (online?.tracks.length && media.has_audio) {
+      const tracks = online.tracks.map(track => ({ ...track, id: 'public:' + track.id }))
+      const quality = Object.fromEntries(Object.entries(online.quality).map(([id, report]) => ['public:' + id, report]))
+      result = { ...result, tracks: [...result.tracks, ...tracks], quality: { ...result.quality, ...quality } }
+    }
+  }
+  const hasAudio = subtitle ? subtitle.audio : !media || media.has_audio
+  const selected = mode === 'auto' ? loaded?.tracks[0] : result?.tracks.find(t => t.id === mode)
   const saved = result?.saved.find(t => 'note:' + t.note_id === mode)
   const missing = !saved && !selected && !['auto', 'asr'].includes(mode)
-  const sample = saved?.sample || selected?.sample || (mode === 'auto' && result?.tracks[0]?.sample)
+  const sample = subtitle && mode === 'auto' ? subtitle.sample : saved?.sample || selected?.sample
+  const quality = mode === 'asr' || error ? null : subtitle ? subtitle.quality : selected && result?.quality[selected.id]
+  const cache = cached && !repair.length ? cacheKind ?? 'full' : 'none'
+  const verdict = result && sourceVerdict(result, mode, cache, !!repair.length)
+  const missingSpeech = !speechReady && (verdict === 'audio' || verdict === 'repair' || (mode === 'asr' && !cached))
+  const blocked = missingSpeech || (verdict ? blockedVerdict(verdict) : !cached)
+  const report = useEffectEvent((value: boolean) => onBlocked?.(value))
+  useEffect(() => { report(blocked) }, [blocked])
+  useEffect(() => () => report(false), [])
+
+  function selectMode(next: string, fresh = false) {
+    const entry = result?.saved.find(s => 'note:' + s.note_id === next)
+    onRepair?.([], 'auto')
+    update({ ...choice, mode: next, version: entry?.version, fresh })
+  }
+
   return <section className="source-panel" aria-label="原文与范围">
     <div className="source-line">
       <label htmlFor="source-mode"><strong>原文来源</strong></label>
-      <select id="source-mode" value={mode} onChange={event => {
-        const next = event.target.value
-        const entry = result?.saved.find(item => 'note:' + item.note_id === next)
-        update({ ...choice, mode: next, version: entry?.version, fresh: false })
-      }}>
-        <option value="auto">{media && !media.has_subtitles ? '智能选择 · 语音转写' : '智能选择 · 优先' + captions}</option>
-        {result?.tracks.map(track => <option key={track.id} value={track.id}>{track.language}{!media && (track.automatic ? ' · AI 字幕' : ' · 人工字幕')}</option>)}
+      <select id="source-mode" value={mode} onChange={event => selectMode(event.target.value)}>
+        <option value="auto">{subtitle ? '使用上传字幕' : (media && !media.has_subtitles) || result?.status === 'audio'
+          ? '智能选择 · 语音转写' : '智能选择 · 优先' + captions}</option>
+        {result?.tracks.map(track => <option key={track.id} value={track.id}>
+          {track.id.startsWith('public:') && '链接字幕 · '}{track.language}{!media && (track.automatic ? ' · AI 字幕' : ' · 人工字幕')}
+        </option>)}
         {hasAudio && <option value="asr">使用语音转写 · 跳过字幕</option>}
         {result?.saved.map(s => <option key={s.note_id} value={'note:' + s.note_id}>复用我的原文 · {s.title}</option>)}
-        {missing && <option value={mode}>已选原文 · {loading ? '检测中' : '暂无样例'}</option>}
+        {missing && <option value={mode}>已选原文 · {!result ? '检测中' : '暂无样例'}</option>}
       </select>
-      <button type="button" className="text-button" disabled={!sample || loading || !!error} aria-expanded={peek}
+      <button type="button" className="text-button" disabled={!sample || !!error} aria-expanded={peek}
         onClick={() => setPeek(!peek)}>{peek ? '收起预览' : '预览原文'}</button>
       <button type="button" className="text-button" aria-expanded={showTerms}
         onClick={() => setShowTerms(!showTerms)}>术语词典{glossary.trim() ? ' · 已启用' : ''}</button>
       {createCourse && <button type="button" className="text-button source-course" onClick={createCourse}>建为课程 ↗</button>}
     </div>
-    <div className="source-summary" role="status">
-      {error ? '请先检查时间范围。' : loading ? '正在检测' + captions + '…' :
-        result?.error || (result?.tracks.length ? '检测到 ' + result.tracks.length + ' 条可用' + captions + '。' : '未检测到可用的' + captions + '。')}
-      {(result?.error || missing || mode.startsWith('note:')) && <button type="button" className="text-button"
-        onClick={() => { update({ ...choice, mode: 'auto', version: undefined, fresh: false }); setRetry(n => n + 1) }}>重新检测</button>}
-      {saved ? '使用这篇笔记保存的原文，不重新转写。' : cached ? '优先复用系统缓存。' :
-        result?.error && importMedia ? <button className="text-button" type="button" onClick={importMedia}>改用本地音视频 →</button> :
-        !hasAudio ? '此文件没有音轨，仅能使用内置字幕或已保存的原文。' : mode === 'asr' ? '将音频发送给语音模型，可能产生转写费用。' :
-        mode === 'auto' ? '没有字幕时将自动转写，可能产生费用。' : '所选字幕不可用时会停止，不自动转写。'}
-    </div>
-    {!media && mode === 'asr' && <label className="force-audio">
+    {offerLink && !error && <p className="source-summary" role="status">
+      {!checkLink ? <>想用本地音轨补录原视频的公开字幕？
+        <button className="text-button" type="button" onClick={() => setShowLink(true)}>检测链接字幕</button></>
+        : !online ? '正在检测链接字幕…'
+        : !online.tracks.length ? online.error || '未找到可用的链接字幕。'
+        : usingPublic ? '保留链接的公开字幕，补录仅使用已导入文件的音轨。' : '如需保留公开字幕并用文件补录，请在「原文来源」中选择链接字幕。'}
+    </p>}
+    {error || !result || !verdict ? <div className="source-summary" role="status">
+      {error ? '请先检查时间范围。' : subtitle ? '请在上方选择字幕并完成检查。' : '正在检测字幕和音轨…'}
+    </div> : <SourceSummary result={media && file && !usingPublic && !subtitle ? file : result}
+      verdict={verdict} modelName={modelName} captionName={captions}
+      selectedLanguage={subtitle ? '已导入' : selected?.language} importMedia={importMedia} clipped={!!clips.length}
+      retry={subtitle ? undefined : () => { onRepair?.([], 'auto'); setRetry(n => n + 1) }} />}
+    {missingSpeech && <p className="auth-error">当前没有配置语音识别，请改用可用字幕，或在
+      <a href="/?page=models" target="_blank" rel="noopener">模型设置</a>中配置转写服务。</p>}
+    {quality && result && <QualityReport quality={quality} audio={result.audio} repair={repair} cached={cached}
+      onChange={onRepair && (ranges => onRepair(ranges, selected?.id ?? 'auto'))}
+      clipped={!!clips.length} transcribe={() => selectMode('asr', true)} />}
+    {!media && !subtitle && mode === 'asr' && <label className="force-audio">
       <input type="checkbox" checked={!!choice.fresh} onChange={event => update({ ...choice, fresh: event.target.checked })} />
       强制重新转写，不使用缓存
     </label>}
-    {!loading && missing && <p className="source-error">当前选择没有可预览的内容，请检查时间范围或切换原文。</p>}
-    {peek && !loading && !error && sample && <div className="source-sample">
+    {peek && !error && sample && <div className="source-sample">
       <strong>{saved ? '已保存原文节选' : captions + '节选'}{cached && !saved && ' · 缓存原文可能与当前字幕有差异'}</strong>
       <p>{sample}</p>
     </div>}
     {showTerms && <TermEditor account={account} value={glossary} change={glossary => update({ ...choice, glossary })} />}
-    <Windows clips={clips} duration={duration} change={clips => update({ ...choice, clips })} local={!!media} />
+    <Windows clips={clips} duration={duration} change={clips => {
+      onRepair?.([], 'auto')
+      if (!usingPublic) setShowLink(false)
+      update({ ...choice, clips })
+    }} local={!!media} />
   </section>
 }

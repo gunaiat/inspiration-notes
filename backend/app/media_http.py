@@ -134,9 +134,9 @@ async def _open(
 
 def check_status(status: int) -> None:
     if status == 429:
-        raise bilibili.VideoError("平台暂时限制访问，请稍后再试。")
+        raise bilibili.AccessRestricted("平台暂时限制访问，请稍后再试。")
     if status in {401, 403, 451}:
-        raise bilibili.VideoError("该视频需要登录或平台限制访问，请选择其他公开链接或导入本地文件。")
+        raise bilibili.AccessRestricted("该视频需要登录或平台限制访问，请选择其他公开链接或导入本地文件。")
     if 300 <= status < 400:
         raise bilibili.VideoError("链接需要跳转，请使用公开内容的完整链接。")
     if status != 200:

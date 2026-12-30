@@ -6,7 +6,7 @@ from collections import deque
 import httpx
 import pytest
 
-from app import bilibili
+from app import bilibili, platforms
 
 
 BVID = "BV1xx411c7mD"
@@ -116,6 +116,66 @@ def test_unavailable_caption_tries_other_public_track(exchange):
     video = asyncio.run(bilibili.resolve(URL))
     assert video.transcript == "[00:01:00] 自动字幕"
     assert str(requests[-1].url) == "https:" + SUB + "auto"
+
+
+@pytest.mark.parametrize("inspect", [True, False])
+def test_network_error_on_preferred_caption_uses_next_track_for_inspection_and_generation(exchange, inspect):
+    requests, replies = exchange
+    replies.extend([
+        ok(VIEW), player(("zh", SUB), ("en", SUB + "en")),
+        httpx.ReadTimeout("private"), {"body": [{"from": 3, "content": "Backup"}]},
+    ])
+    if inspect:
+        replies.append(ok({}))
+        track, = asyncio.run(bilibili.inspect_sources(URL)).tracks
+        assert track.sample == "[00:00:03] Backup"
+    else:
+        video = asyncio.run(bilibili.resolve(URL))
+        assert video.transcript == "[00:00:03] Backup" and not video.audio_url
+    assert str(requests[3].url) == "https:" + SUB + "en"
+
+
+def test_network_failure_with_no_readable_alternative_never_starts_asr(exchange):
+    requests, replies = exchange
+    replies.extend([ok(VIEW), player(("zh", SUB), ("en", SUB + "en")),
+                    httpx.ReadError("private"), {"body": []}])
+    with pytest.raises(bilibili.ConnectionFailure, match="网络") as exc:
+        asyncio.run(bilibili.resolve(URL))
+    assert "private" not in str(exc.value)
+    assert len(requests) == 4 and not any(r.url.path.endswith("/playurl") for r in requests)
+
+
+def test_network_failure_for_specific_track_never_substitutes_another_language(exchange):
+    requests, replies = exchange
+    listing = player(("zh", SUB), ("en", SUB + "en"))
+    raw = {"body": [{"from": 1, "content": "内容"}]}
+    replies.extend([ok(VIEW), listing, raw, raw])
+    selected, _ = asyncio.run(bilibili.caption_tracks(URL))
+    replies.extend([ok(VIEW), listing, httpx.ReadTimeout("private")])
+    with pytest.raises(bilibili.ConnectionFailure, match="超时"):
+        asyncio.run(bilibili.resolve(URL, source=selected.id))
+    assert len(requests) == 7 and str(requests[-1].url) == "https:" + SUB
+
+
+def test_batch_inspection_reads_only_preferred_caption_and_skips_dash_when_readable(exchange):
+    requests, replies = exchange
+    replies.extend([ok(VIEW), player(("en", SUB + "en"), ("zh", SUB)),
+                    {"body": [{"from": n, "content": str(n)} for n in range(10)]}])
+    report = asyncio.run(platforms.inspect_sources(URL, preferred_only=True))
+    track, = report.tracks
+    assert track.language == "zh" and report.quality[track.id]["count"] == 10
+    assert len(track.sample.splitlines()) == 6 and report.audio == "unknown"
+    assert len(requests) == 3 and str(requests[-1].url) == "https:" + SUB
+
+
+def test_batch_inspection_does_not_rule_out_unchecked_tracks(exchange):
+    requests, replies = exchange
+    replies.extend([ok(VIEW), player(("zh", SUB), ("en", SUB + "en")),
+                    httpx.Response(403), ok({})])
+    report = asyncio.run(bilibili.inspect_sources(URL, preferred_only=True))
+    assert len(requests) == 4 and requests[-1].url.path.endswith("/playurl")
+    assert not report.tracks and report.audio == "unknown"
+    assert "尚未检测" in str(report.failure) and not isinstance(report.failure, bilibili.AccessRestricted)
 
 
 def test_view_captions_only_belong_to_default_part(exchange):

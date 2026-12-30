@@ -1,11 +1,13 @@
 import { extractVideoLink, supportedLink } from './videoLink.js'
-import { taskStatusNames, type GenerateTaskInput, type Task } from './tasksApi.js'
+import { tasksApi, taskStatusNames, type GenerateTaskInput, type Inspection, type Task } from './tasksApi.js'
+import { unavailable } from './sourceInspection.js'
 
 export interface BatchPart {
   url: string
   title: string
   existing: boolean
   free: boolean
+  source_cached?: boolean
   part: number
   duration: number
   selected: boolean
@@ -46,8 +48,56 @@ export function mergeParts(groups: BatchPart[][]) {
   return [...unique.values()]
 }
 
-export function allowed(part: BatchPart, skip: boolean) {
+export interface PartCheck {
+  status: Inspection['status']
+  gaps: boolean
+}
+
+export function allowed(part: BatchPart, skip: boolean, check?: PartCheck) {
   return part.duration <= 7200 && (!skip || !part.existing)
+    && (part.free || part.source_cached || !unavailable(check?.status))
+}
+
+export function canRecheck(part: BatchPart, skip: boolean, check?: PartCheck) {
+  return !part.free && !part.source_cached && allowed(part, skip)
+    && (check?.status === 'unknown' || unavailable(check?.status))
+}
+
+// Share both slots with manual retries. A retry gets the next free slot without
+// cancelling either in-flight request or waiting behind the entire batch.
+export function inspectionPool() {
+  const waiting: (() => void)[] = []
+  let active = 0
+  return async (work: () => Promise<void>, priority: boolean) => {
+    if (active < 2) active++
+    else await new Promise<void>(next => {
+      if (priority) waiting.unshift(next)
+      else waiting.push(next)
+    })
+    try { await work() } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else active--
+    }
+  }
+}
+
+// Only probe selected links. A large multi-part video may list hundreds of unselected pages.
+export async function inspectParts(account: string, urls: string[], signal: AbortSignal,
+  onResult: (url: string, check: PartCheck) => void, { pool = inspectionPool(), refresh = false } = {}) {
+  const pending = [...new Set(urls)].slice(0, 100)
+  await Promise.all(pending.map(url => pool(async () => {
+    if (signal.aborted) return
+    let check: PartCheck
+    try {
+      const result = await tasksApi.inspect(account, url, [], signal, { preferredOnly: true, refresh })
+      const first = result.tracks[0]
+      check = { status: result.status, gaps: !!first && !!result.quality[first.id]?.gaps.length }
+    } catch {
+      check = { status: 'unknown', gaps: false }
+    }
+    if (!signal.aborted) onResult(url, check)
+  }, refresh && pending.length === 1)))
 }
 
 export function estimate(parts: BatchPart[]) {
@@ -67,6 +117,7 @@ function validPart(part: BatchPart) {
   return part && typeof part.url === 'string' && supportedLink(part.url)
     && typeof part.title === 'string' && Number.isInteger(part.part) && part.part > 0
     && Number.isFinite(part.duration) && part.duration >= 0
+    && (part.source_cached === undefined || typeof part.source_cached === 'boolean')
     && [part.selected, part.free, part.existing].every(field => typeof field === 'boolean')
 }
 

@@ -82,6 +82,7 @@ _SELECT = f"""
            elapsed, running_since, completed_asr, completed_chapters, total_tokens, usage_incomplete,
            a.history, a.started, a.asr_model,
            EXISTS(SELECT 1 FROM video_batch_items WHERE task_id=tasks.id) AS in_batch,
+           EXISTS(SELECT 1 FROM video_checkpoints WHERE task_id=tasks.id AND stage='attachment') AS has_attachment,
            EXISTS(SELECT 1 FROM video_checkpoints WHERE task_id=tasks.id AND stage='source') AS has_source
     FROM tasks LEFT JOIN video_progress p ON id=p.task_id LEFT JOIN video_activity a ON id=a.task_id
     WHERE status != 'queued' AND NOT ({_DELETED_NOTE})
@@ -105,7 +106,7 @@ def _task(row: sqlite3.Row) -> Task:
         task.resumable = task.status in ("failed", "cancelled", "paused")
         if row["in_batch"]:
             task.batch = True
-        if task.resumable and task.url.startswith("local-media://") and not row["has_source"]:
+        if task.resumable and (task.url.startswith("local-media://") or row["has_attachment"]) and not row["has_source"]:
             task.needs_file = True
         if row["history"]:
             task.stages = task_activity.stages(row)

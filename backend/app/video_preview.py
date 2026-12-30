@@ -146,9 +146,14 @@ def _preview(
     page = page or fallback
     if not page:
         return None
+    author, cover = (info.author, info.cover) if info else ("", "")
+    if not info and matches:
+        saved = note_sources.get(owner, matches[0].id, include_transcript=False)
+        if saved and saved.provenance:
+            author, cover = saved.provenance.author, saved.provenance.cover
     return Preview(
-        url=page.url, title=info.title if info else page.title, author=info.author if info else "",
-        cover=info.cover if info else "", part=page.part, duration=page.duration,
+        url=page.url, title=info.title if info else page.title, author=author,
+        cover=cover, part=page.part, duration=page.duration,
         parts=info.parts if info else (page,), notes=matches,
         cache="full" if cached and cached.model and cached.markdown else "source" if cached else "none",
         cache_model=cached.model if cached else None, offline=info is None,
@@ -170,12 +175,12 @@ async def preview(
             page = info.parts[0]
         else:
             info, page = await _metadata(payload.url)
-    except bilibili.ConnectionFailure as exc:
-        local = await run_in_threadpool(_preview, owner, payload.url, preset, None, None, payload)
-        if local:
-            return local
-        raise HTTPException(422, str(exc)) from None
     except bilibili.VideoError as exc:
+        if media.local(payload.url):
+            raise HTTPException(422, str(exc)) from None
+        local = await run_in_threadpool(_preview, owner, payload.url, preset, None, None, payload)
+        if local and (local.notes or isinstance(exc, bilibili.ConnectionFailure)):
+            return local
         raise HTTPException(422, str(exc)) from None
     return await run_in_threadpool(_preview, owner, page.url, preset, info, page, payload)
 
@@ -188,6 +193,32 @@ class TrackRequest(Selection):
     @classmethod
     def canonical(cls, value: str) -> str:
         return media.validate_url(value)
+
+
+class InspectionRequest(TrackRequest):
+    preferred_only: bool = False
+    refresh: bool = False
+
+
+# Bound public samples separately from metadata. Never retain local files, saved
+# transcripts or exception tracebacks (which may reference signed media URLs).
+_inspections: dict[tuple[str, str, bilibili.Ranges, bool], tuple[float, bilibili.Inspection]] = {}
+
+
+async def _public_inspection(owner: str, payload: InspectionRequest) -> bilibili.Inspection:
+    key = owner, payload.url, payload.ranges, payload.preferred_only
+    hit = _inspections.get(key)
+    if hit and not payload.refresh and hit[0] > monotonic():
+        return hit[1]
+    _inspections.pop(key, None)
+    result = await platforms.inspect_sources(
+        payload.url, ranges=payload.ranges, preferred_only=payload.preferred_only,
+    )
+    if result.failure is None and (result.tracks or result.audio == "available"):
+        _inspections[key] = monotonic() + 60, result
+        while len(_inspections) > 128:
+            _inspections.pop(next(iter(_inspections)))
+    return result
 
 
 def _saved_tracks(owner: str, options: TrackRequest) -> list[dict]:
@@ -219,6 +250,40 @@ async def tracks(payload: TrackRequest, x_expected_account: str = Header(), owne
     except bilibili.VideoError as exc:
         return {"tracks": [], "saved": saved, "error": str(exc)}
     return {"tracks": available, "saved": saved, "error": ""}
+
+
+@router.post("/inspect")
+async def inspect_sources(payload: InspectionRequest, x_expected_account: str = Header(), owner: str = Depends(require_user)):
+    """Inspect candidate sources only. Audio availability is inferred from metadata, never a download."""
+    # The batch planner uses only public availability and gaps in the preferred track.
+    saved = [] if payload.preferred_only else await run_in_threadpool(_saved_tracks, owner, payload)
+    local = media.local(payload.url)
+    try:
+        if local:
+            result = await local_media.inspect_sources(payload.url, owner=owner, ranges=payload.ranges)
+        else:
+            result = await _public_inspection(owner, payload)
+    except bilibili.VideoError as exc:
+        result = bilibili.Inspection(failure=exc)
+
+    error = ""
+    if result.tracks:
+        status = "captions"
+    elif result.audio == "available":
+        status = "audio"
+    else:
+        if isinstance(result.failure, bilibili.AccessRestricted):
+            status = "restricted"
+        elif result.audio == "unavailable":
+            status = "unavailable"
+        else:
+            status = "unknown"
+        error = str(result.failure) if result.failure else (
+            "此范围没有可读的内置字幕，文件也没有音轨。" if local
+            else "未找到可用的公开字幕或音轨，请补充本地文件或字幕。"
+        )
+    return dict(tracks=result.tracks, saved=saved, error=error, status=status,
+                audio=result.audio, quality=result.quality)
 
 
 @router.get("/glossary")
