@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
-import { batchApi, batchLinks, allowed, estimate, inspectParts, mergeParts, pending, running,
+import { batchApi, batchLinks, allowed, canRecheck, estimate, inspectionPool, inspectParts, mergeParts, pending, running,
   type Batch, type BatchPart, type PartCheck, type QueueAction } from './batchApi'
 import type { AiStatus } from './aiApi'
 import { taskStatusNames, type GenerateTaskInput } from './tasksApi'
@@ -51,13 +51,15 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   const [creating, setCreating] = useState(false)
   const [plan, setPlan] = useState('')
   const [retry, setRetry] = useState(0)
+  const [rechecking, setRechecking] = useState('')
+  const pool = useMemo(inspectionPool, [])
   const [waiting, setWaiting] = useState(false)
   const [done, setDone] = useState(0)
   const links = useMemo(() => batchLinks(text), [text])
   const version = status?.model_version
   const { note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing } = options
   const custom = !!instructions.trim()
-  const key = JSON.stringify([text, template_id, template, custom, model_mode, detail, prompt_version, writing, version, retry])
+  const key = JSON.stringify([account, text, template_id, template, custom, model_mode, detail, prompt_version, writing, version, retry])
   const previous = useRef('')
   const ready = key === plan && !waiting
   const candidates = parts.filter(p => checked.has(p.url) && allowed(p, skip))
@@ -72,7 +74,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   const unknown = uncertain.size
   const audio = targets.filter(url => checks[url]?.status === 'audio').length
   const insufficient = status && status.call_limit != null && paid > Math.max(0, status.call_limit - status.calls)
-  const canStart = ready && !checking && status && template && note_type && selected.length && !creating && !tooMany
+  const canStart = ready && !checking && !rechecking && status && template && note_type && selected.length && !creating && !tooMany
     && !insufficient && (!paid || configured) && (!folder || folders.some(f => f.id === folder))
 
   useEffect(() => {
@@ -84,7 +86,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   }, [account, retry])
 
   // Template and model changes can change cache hits, but needn't redownload the same captions.
-  useEffect(() => { setChecks({}) }, [account, text, retry])
+  useEffect(() => { setChecks({}); setRechecking('') }, [account, text, retry])
   const unchecked = useEffectEvent((urls: string[]) => urls.filter(url => !checks[url]))
   useEffect(() => {
     if (!probeKey) return
@@ -93,10 +95,20 @@ export function BatchPlanner({ account, initial, options, status, model, configu
     const timer = window.setTimeout(() => {
       void inspectParts(account, pending, controller.signal, (url, check) => {
         setChecks(old => ({ ...old, [url]: check }))
-      })
+      }, { pool, refresh: retry > 0 })
     }, 250)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [account, probeKey])
+  }, [account, probeKey, pool, retry])
+
+  useEffect(() => {
+    if (!rechecking || !ready) return
+    const controller = new AbortController()
+    void inspectParts(account, [rechecking], controller.signal, (url, check) => {
+      setChecks(old => ({ ...old, [url]: check }))
+      setRechecking('')
+    }, { pool, refresh: true })
+    return () => controller.abort()
+  }, [account, rechecking, ready, pool])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -178,7 +190,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
         <button type="button" className="text-button" onClick={() => { setText(''); setChecked(new Set()); previous.current = '' }}>清空</button>
       </div>
       <textarea id="batch-links" value={text} rows={3} maxLength={64000} placeholder={'每行粘贴一个视频链接、分享文本或 BV 号\n可混合添加' + publicPlatforms.join('、') + '的公开视频'}
-        onChange={event => setText(event.target.value)} />
+        onChange={event => { setText(event.target.value); setRetry(0) }} />
       <div className="batch-line batch-help">
         <span>{waiting ? '正在解析 ' + done + ' / ' + links.urls.length : '最多 30 个链接，每批可生成 100 篇。解析不扣额度。'}</span>
         {!!text && <button type="button" className="text-button" disabled={waiting} onClick={() => setRetry(n => n + 1)}>重新解析</button>}
@@ -194,27 +206,38 @@ export function BatchPlanner({ account, initial, options, status, model, configu
             <button className="text-button" type="button" key={mode} disabled={!ready} onClick={() => choose(mode)}>{{all:'全选',invert:'反选',none:'全不选'}[mode]}</button>)}</div>
         </div>
         {ready && !tooMany && !!targets.length && <div className="batch-line batch-inspect" role="status">
-          <span>{checking ? '已检测 ' + (targets.length - checking) + ' / ' + targets.length + ' 项' : '来源检测完成'}
+          <span>{checking ? '已检测 ' + (targets.length - checking) + ' / ' + targets.length + ' 项' : rechecking ? '正在重新检测来源…' : '来源检测完成'}
             {!!audio && ' · 预计转写 ' + audio + ' 项'}{!!unknown && ' · 待确认 ' + unknown + ' 项'}{!!skipped && ' · 已跳过 ' + skipped + ' 项'}
           </span>
           {!!unknown && <button type="button" className="text-button" onClick={() =>
             setChecked(new Set([...checked].filter(url => !uncertain.has(url))))}>跳过待确认项</button>}
         </div>}
         <div className="batch-rows" role="group" aria-label="批量选择视频和分 P">
-          {parts.map(p => <label key={p.url} className="batch-row">
-            <input type="checkbox" checked={checked.has(p.url) && allowed(p, skip, checks[p.url])} disabled={!ready || !allowed(p, skip, checks[p.url])} onChange={event => {
-              const copy = new Set(checked)
-              if (event.target.checked) copy.add(p.url)
-              else copy.delete(p.url)
-              setChecked(copy)
-            }} />
-            <span title={p.title}><span className="batch-platform">{platformName(p.url)}</span>{p.title}
-              {ready && !(p.existing && skip) && <PartStatus part={p} active={!!probeKey && checked.has(p.url)} check={checks[p.url]} />}
-            </span>
-            <time>{p.duration ? formatTime(p.duration) : '—'}</time>
-            <small data-free={p.free}>{p.duration > 7200 ? '超 2 小时' : p.existing && skip ? '已有笔记' : p.free ? '免费缓存' :
-              allowed(p, skip, checks[p.url]) ? '新生成' : '不可用'}</small>
-          </label>)}
+          {parts.map(p => {
+            const check = checks[p.url]
+            const enabled = allowed(p, skip, check)
+            const retryable = ready && canRecheck(p, skip, check)
+            return <div key={p.url} className="batch-row">
+              <label>
+                <input type="checkbox" checked={checked.has(p.url) && enabled} disabled={!ready || !enabled} onChange={event => {
+                  const copy = new Set(checked)
+                  if (event.target.checked) copy.add(p.url)
+                  else copy.delete(p.url)
+                  setChecked(copy)
+                }} />
+                <span title={p.title}><span className="batch-platform">{platformName(p.url)}</span>{p.title}
+                  {ready && !(p.existing && skip) && <PartStatus part={p} active={!!probeKey && checked.has(p.url)} check={check} />}
+                </span>
+                <time>{p.duration ? formatTime(p.duration) : '—'}</time>
+                {!retryable && <small data-free={p.free}>{p.duration > 7200 ? '超 2 小时' : p.existing && skip ? '已有笔记' : p.free ? '免费缓存' :
+                  enabled ? '新生成' : '不可用'}</small>}
+              </label>
+              {retryable && <button type="button" className="text-button" disabled={!!rechecking}
+                aria-label={'重新检测来源 · ' + p.title} onClick={() => setRechecking(p.url)}>
+                {rechecking === p.url ? '重检中…' : '重新检测'}
+              </button>}
+            </div>
+          })}
         </div>
       </div>}
       {children}
@@ -233,7 +256,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
           : paid && !configured ? '生成新笔记需要先配置模型。' : ready ? '预计消耗 ' + paid + ' 次额度，后台逐篇处理。' : '解析后会自动合并重复视频和分 P。'}
           <a href="/?page=models" target="_blank" rel="noopener">模型设置 ↗</a></p>
       </div>
-      <button type="button" className="note-primary" disabled={!canStart} onClick={() => void start()}>{creating ? '正在加入…' : checking ? '正在检测…' : '加入生成队列'}</button>
+      <button type="button" className="note-primary" disabled={!canStart} onClick={() => void start()}>{creating ? '正在加入…' : checking || rechecking ? '正在检测…' : '加入生成队列'}</button>
     </div>
     {problem && <p className="note-message note-error" role="alert">{problem}</p>}
   </div>

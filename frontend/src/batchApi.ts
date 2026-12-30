@@ -58,25 +58,46 @@ export function allowed(part: BatchPart, skip: boolean, check?: PartCheck) {
     && (part.free || part.source_cached || !unavailable(check?.status))
 }
 
-// Only probe selected links. A large multi-part video may list hundreds of unselected pages.
-export async function inspectParts(account: string, urls: string[], signal: AbortSignal,
-  onResult: (url: string, check: PartCheck) => void) {
-  const pending = [...new Set(urls)].slice(0, 100)
-  async function worker() {
-    while (pending.length && !signal.aborted) {
-      const url = pending.shift()!
-      let check: PartCheck
-      try {
-        const result = await tasksApi.inspect(account, url, [], signal)
-        const first = result.tracks[0]
-        check = { status: result.status, gaps: !!first && !!result.quality[first.id]?.gaps.length }
-      } catch {
-        check = { status: 'unknown', gaps: false }
-      }
-      if (!signal.aborted) onResult(url, check)
+export function canRecheck(part: BatchPart, skip: boolean, check?: PartCheck) {
+  return !part.free && !part.source_cached && allowed(part, skip)
+    && (check?.status === 'unknown' || unavailable(check?.status))
+}
+
+// Share both slots with manual retries. A retry gets the next free slot without
+// cancelling either in-flight request or waiting behind the entire batch.
+export function inspectionPool() {
+  const waiting: (() => void)[] = []
+  let active = 0
+  return async (work: () => Promise<void>, priority: boolean) => {
+    if (active < 2) active++
+    else await new Promise<void>(next => {
+      if (priority) waiting.unshift(next)
+      else waiting.push(next)
+    })
+    try { await work() } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else active--
     }
   }
-  await Promise.all([worker(), worker()])
+}
+
+// Only probe selected links. A large multi-part video may list hundreds of unselected pages.
+export async function inspectParts(account: string, urls: string[], signal: AbortSignal,
+  onResult: (url: string, check: PartCheck) => void, { pool = inspectionPool(), refresh = false } = {}) {
+  const pending = [...new Set(urls)].slice(0, 100)
+  await Promise.all(pending.map(url => pool(async () => {
+    if (signal.aborted) return
+    let check: PartCheck
+    try {
+      const result = await tasksApi.inspect(account, url, [], signal, { preferredOnly: true, refresh })
+      const first = result.tracks[0]
+      check = { status: result.status, gaps: !!first && !!result.quality[first.id]?.gaps.length }
+    } catch {
+      check = { status: 'unknown', gaps: false }
+    }
+    if (!signal.aborted) onResult(url, check)
+  }, refresh && pending.length === 1)))
 }
 
 export function estimate(parts: BatchPart[]) {

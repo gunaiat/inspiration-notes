@@ -14,6 +14,7 @@ class Supplement(BaseModel):
     media_url: str | None = Field(default=None, repr=False)
     public_captions: bool = False
     subtitle: str | None = Field(default=None, min_length=1, max_length=bilibili.MAX_TRANSCRIPT_CHARS, repr=False)
+    # These labels can come from an offline client. Never use them to identify a video or authorize reuse.
     title: str = Field(default="", max_length=300)
     duration: Second = 0
     author: str = Field(default="", max_length=300)

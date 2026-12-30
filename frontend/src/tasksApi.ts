@@ -223,9 +223,11 @@ function dictionary(data: unknown): data is Dictionary {
 }
 
 export const tasksApi = {
-  inspect: (account: string, url: string, ranges: Segment[], signal: AbortSignal) =>
+  inspect: (account: string, url: string, ranges: Segment[], signal: AbortSignal,
+    { preferredOnly = false, refresh = false } = {}) =>
     request(account, '/inspect', {
-      method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, ranges }),
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, ranges, preferred_only: preferredOnly || undefined, refresh: refresh || undefined }),
     }, isInspection),
   tracks: (account: string, url: string, ranges: Segment[], signal: AbortSignal) =>
     request(account, '/tracks', {

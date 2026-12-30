@@ -32,7 +32,7 @@ export default function VideoReader({ id, title, content, model, source, onGener
         <button aria-pressed={transcript} onClick={() => setTranscript(true)}>原文字幕</button>
       </div>
       {local && <span className="study-file" title={source.title}>本地文件{selection && ' · ' + selection}</span>}
-      {source.provenance?.material && <span className="study-file" title={source.title}>
+      {source.provenance?.material && <span className="study-file" title={source.title + '（标题和作者来自导入信息，仅供参考）'}>
         {source.provenance.author && source.provenance.author + ' · '}
         {source.provenance.material === 'subtitle' ? '补充字幕' : '补充音视频'}
       </span>}

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { tasksApi, type Dictionary, type Inspection, type Quality } from './tasksApi'
 import { checkClips, glossaryError, parseTime, type RangeDraft, type Segment, type SourceChoice } from './videoSelection'
 import { blockedVerdict, sourceVerdict } from './sourceInspection'
@@ -115,14 +115,17 @@ function Windows({ clips, duration, change, local }: { clips: RangeDraft[]; dura
 
 function useInspection(account: string, url: string, ranges: string, retry: number) {
   const [last, setLast] = useState<{ key: string; data: Inspection }>()
+  const lastRetry = useRef(retry)
   const key = ranges && JSON.stringify([account, url, ranges, retry])
   useEffect(() => {
+    const refresh = lastRetry.current !== retry
+    lastRetry.current = retry
     if (!key) return
     const controller = new AbortController()
     const { signal } = controller
     const delay = window.setTimeout(async () => {
       try {
-        const data = await tasksApi.inspect(account, url, JSON.parse(ranges), signal)
+        const data = await tasksApi.inspect(account, url, JSON.parse(ranges), signal, { refresh })
         if (!signal.aborted) setLast({ key, data })
       } catch (err) {
         if (!signal.aborted) setLast({ key, data: {
@@ -130,9 +133,9 @@ function useInspection(account: string, url: string, ranges: string, retry: numb
           error: err instanceof Error ? err.message : '暂时无法检测来源。',
         } })
       }
-    }, 450)
+    }, refresh ? 0 : 450)
     return () => { controller.abort(); window.clearTimeout(delay) }
-  }, [account, url, key, ranges])
+  }, [account, url, key, ranges, retry])
   return last?.key === key ? last.data : undefined
 }
 
@@ -144,25 +147,28 @@ export default function SourcePanel({ account, url, duration, choice, cached, up
   const [showTerms, setShowTerms] = useState(!!glossary)
   const [peek, setPeek] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [showLink, setShowLink] = useState(false)
   const { ranges, error } = checkClips(clips, duration)
   const scope = error || subtitle ? '' : JSON.stringify(ranges)
-  const checkLink = !media || media.has_audio && media.url !== url
-  const online = useInspection(account, url, checkLink ? scope : '', retry)
+  // A linked file works on its own. Only query the platform if the user wants its captions.
+  const offerLink = media?.has_audio && media.url !== url && !subtitle
+  const checkLink = !media || offerLink && (usingPublic || showLink)
   const file = useInspection(account, media?.url ?? '', media ? scope : '', retry)
+  const online = useInspection(account, url, checkLink ? scope : '', retry)
   const loaded = media ? file : online
   // A linked file supplies content only. Its saved transcripts belong to a different source.
-  let result = loaded
+  let result = usingPublic && !online ? undefined : loaded
   if (subtitle?.sample) {
     result = {
       tracks: [], saved: [], quality: {}, status: 'captions', error: '',
       audio: !subtitle.audio ? 'unavailable' : media?.has_audio ? 'available' : 'unknown',
     }
-  } else if (loaded && media && url !== media.url) {
-    result = { ...loaded, saved: [] }
+  } else if (result && media && url !== media.url) {
+    result = { ...result, saved: [] }
     if (online?.tracks.length && media.has_audio) {
       const tracks = online.tracks.map(track => ({ ...track, id: 'public:' + track.id }))
       const quality = Object.fromEntries(Object.entries(online.quality).map(([id, report]) => ['public:' + id, report]))
-      result = { ...result, tracks: [...loaded.tracks, ...tracks], quality: { ...loaded.quality, ...quality } }
+      result = { ...result, tracks: [...result.tracks, ...tracks], quality: { ...result.quality, ...quality } }
     }
   }
   const hasAudio = subtitle ? subtitle.audio : !media || media.has_audio
@@ -204,9 +210,13 @@ export default function SourcePanel({ account, url, duration, choice, cached, up
         onClick={() => setShowTerms(!showTerms)}>术语词典{glossary.trim() ? ' · 已启用' : ''}</button>
       {createCourse && <button type="button" className="text-button source-course" onClick={createCourse}>建为课程 ↗</button>}
     </div>
-    {media && online?.tracks.length ? <p className="source-summary">
-      {usingPublic ? '保留链接的公开字幕，补录仅使用已导入文件的音轨。' : '如需保留公开字幕并用文件补录，请在「原文来源」中选择链接字幕。'}
-    </p> : null}
+    {offerLink && !error && <p className="source-summary" role="status">
+      {!checkLink ? <>想用本地音轨补录原视频的公开字幕？
+        <button className="text-button" type="button" onClick={() => setShowLink(true)}>检测链接字幕</button></>
+        : !online ? '正在检测链接字幕…'
+        : !online.tracks.length ? online.error || '未找到可用的链接字幕。'
+        : usingPublic ? '保留链接的公开字幕，补录仅使用已导入文件的音轨。' : '如需保留公开字幕并用文件补录，请在「原文来源」中选择链接字幕。'}
+    </p>}
     {error || !result || !verdict ? <div className="source-summary" role="status">
       {error ? '请先检查时间范围。' : subtitle ? '请在上方选择字幕并完成检查。' : '正在检测字幕和音轨…'}
     </div> : <SourceSummary result={media && file && !usingPublic && !subtitle ? file : result}
@@ -229,6 +239,7 @@ export default function SourcePanel({ account, url, duration, choice, cached, up
     {showTerms && <TermEditor account={account} value={glossary} change={glossary => update({ ...choice, glossary })} />}
     <Windows clips={clips} duration={duration} change={clips => {
       onRepair?.([], 'auto')
+      if (!usingPublic) setShowLink(false)
       update({ ...choice, clips })
     }} local={!!media} />
   </section>

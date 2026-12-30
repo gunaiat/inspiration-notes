@@ -31,6 +31,17 @@ test('an inspection sends only the source and ranges, with no generation request
   assert.equal(calls.mock.callCount(), 1)
 })
 
+test('manual recheck refreshes just this range and still requests every track', async t => {
+  const signal = new AbortController().signal
+  const ranges = [[12, 89]]
+  const calls = t.mock.method(globalThis, 'fetch', async () => Response.json(inspection))
+  await tasksApi.inspect(account, url, ranges, signal, { refresh: true })
+  await tasksApi.inspect(account, url, [], signal)
+  assert.deepEqual(calls.mock.calls.map(call => JSON.parse(call.arguments[1].body)), [
+    { url, ranges, refresh: true }, { url, ranges: [] },
+  ])
+})
+
 test('reject malformed statuses, tracks and inconsistent repair intervals', () => {
   for (const invalid of [{ status: 'ok' }, { audio: false }, { tracks: [null] }, { saved: [null] }, { quality: null }]) {
     assert.equal(isInspection({ ...inspection, ...invalid }), false)
