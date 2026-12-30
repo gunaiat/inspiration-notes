@@ -81,7 +81,7 @@ def _extract(url: str, site: str) -> dict:
                 raise client.failed from None
             reason = str(exc).lower()
             if any(word in reason for word in ("login", "cookie", "sign in", "private", "restricted")):
-                raise bilibili.VideoError(_RESTRICTED) from None
+                raise bilibili.AccessRestricted(_RESTRICTED) from None
             raise bilibili.VideoError(_UNAVAILABLE) from None
 
 

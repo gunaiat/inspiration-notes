@@ -14,6 +14,7 @@ export interface NoteInput {
 }
 
 export interface VideoSource {
+  provenance?: { material: 'media' | 'subtitle' | 'audio' | ''; author: string; cover: string; repairs: [number, number][] }
   selection?: string
   title: string
   url: string

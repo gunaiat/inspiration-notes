@@ -16,9 +16,10 @@
 .batch-rows { max-height: 265px; overflow: auto; padding: 0 14px; }
 .batch-row { font-size: 13px; padding: 11px 0; color: #30473b; }
 .batch-row + .batch-row { border-top: 1px solid #edf1ec; }
-.batch-parts .batch-row { cursor: pointer; }
-.batch-parts .batch-row:has(input:disabled) { cursor: default; color: #87948b; }
-.batch-row > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.batch-row > label { display: flex; align-items: center; gap: inherit; min-width: 0; flex: 1; cursor: pointer; }
+.batch-row > label:has(input:disabled) { cursor: default; color: #87948b; }
+.batch-row > span, .batch-row > label > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.batch-parts .batch-row > button { flex: none; min-height: 32px; }
 .batch-platform { display: inline-block; color: #44644d; background: #edf4ee; border-radius: 5px; margin-right: 7px; padding: 2px 6px; font-size: 12px; }
 .batch-row .note-model { margin-left: 7px; vertical-align: middle; }
 .batch-row time, .batch-row small { color: #708678; font-size: 12px; font-variant-numeric: tabular-nums; }

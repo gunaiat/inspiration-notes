@@ -29,6 +29,8 @@ function ResumeMediaDialog({ account, task, finish }: ResumeRequest & { account:
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const staged = useRef('')
+  const directFile = isLocalMedia(task.url)
+  const ready = !!media && (!directFile || media.url === task.url)
   useEffect(() => {
     const element = dialog.current!
     element.showModal()
@@ -42,14 +44,14 @@ function ResumeMediaDialog({ account, task, finish }: ResumeRequest & { account:
     if (staged.current) void discardMedia(account, staged.current)
     staged.current = file?.url ?? ''
     setMedia(file)
-    setError(file && file.url !== task.url ? '文件内容与原任务不一致，请移除后重新导入。' : '')
+    setError(file && directFile && file.url !== task.url ? '文件内容与原任务不一致，请移除后重新导入。' : '')
   }
 
   async function resume() {
-    if (busy || media?.url !== task.url) return
+    if (busy || !ready) return
     setBusy(true)
     try {
-      const updated = await tasksApi.resume(account, task.id)
+      const updated = await tasksApi.resume(account, task.id, directFile ? undefined : media.url)
       staged.current = ''
       finish(updated)
     } catch (err) {
@@ -68,7 +70,7 @@ function ResumeMediaDialog({ account, task, finish }: ResumeRequest & { account:
     </fieldset>
     <p className="task-hint">沿用原模板和模型，已扣的应用额度不会重复扣除。未完成的请求可能由服务商再次计费。</p>
     {error && <p role="alert" className="task-warning">{error}</p>}
-    <button type="button" className="note-primary" disabled={busy || media?.url !== task.url} onClick={resume}>
+    <button type="button" className="note-primary" disabled={busy || !ready} onClick={resume}>
       {busy ? '正在恢复…' : '继续生成'}</button>
   </dialog>
 }

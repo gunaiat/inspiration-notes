@@ -38,7 +38,10 @@ export function usePreview(account: string, version: number | undefined, input: 
         }, version, signal)
         if (!signal.aborted) setResult({ key, video, data })
       } catch (err) {
-        if (!signal.aborted) setResult({ key, video, error: err instanceof Error ? err.message : '视频预览失败。' })
+        if (!signal.aborted) setResult(previous => ({
+          key, video, data: previous?.video === video ? previous.data : undefined,
+          error: err instanceof Error ? err.message : '视频预览失败。',
+        }))
       }
     }, 400)
     return () => { window.clearTimeout(timer); controller.abort() }
@@ -46,7 +49,8 @@ export function usePreview(account: string, version: number | undefined, input: 
   const current = key && result?.key === key ? result : undefined
   // Keep the same video's card in place on preset changes. Billing always uses the current check.
   const card = key && result?.video === video ? result.data : undefined
-  return { card, data: current?.data, error: current?.error, pending: !!key && !current, retry: () => setRetry(n => n + 1) }
+  return { card, data: current?.error ? undefined : current?.data, error: current?.error,
+    pending: !!key && !current, retry: () => setRetry(n => n + 1) }
 }
 
 export default function PreviewCard({ data, onOpen, onSelect, onRetry }: {
