@@ -247,17 +247,24 @@ async def metadata(url: str, *, owner: str) -> tuple[bilibili.Metadata, int]:
     return bilibili.Metadata(item.title, "", "", (part,)), 1
 
 
-async def _captions(item: _Media, track: _Track, ranges: bilibili.Ranges, *, preview: bool = False) -> str:
+async def _captions(
+    item: _Media, track: _Track, ranges: bilibili.Ranges, *, preview: bool = False,
+) -> tuple[str, int]:
     srt = await _ffmpeg(item.file, ["-map", f"0:{track.index}", "-c:s", "srt", "-f", "srt", "pipe:1"], probe=False)
     lines = []
-    size = 0
+    size = invalid = 0
     for block in re.split(r"\n{2,}", srt):
         match = re.match(r"\d+\n(\d{2}:[0-5]\d:[0-5]\d),\d{3} --> [^\n]+\n(.*)", block, re.S)
         if not match:
+            if block.strip():
+                invalid += 1
             continue
         h, m, s = map(int, match[1].split(":"))
         second = h * 3600 + m * 60 + s
-        if second >= item.duration or (ranges and not any(start <= second < end for start, end in ranges)):
+        if second >= item.duration:
+            invalid += 1
+            continue
+        if ranges and not any(start <= second < end for start, end in ranges):
             continue
         text = " ".join(unescape(re.sub(r"</?(?:b|u|i|font)(?: [^>]*)?>", "", match[2], flags=re.I)).split())
         if not text:
@@ -272,7 +279,7 @@ async def _captions(item: _Media, track: _Track, ranges: bilibili.Ranges, *, pre
             if size > bilibili.MAX_TRANSCRIPT_CHARS:
                 raise bilibili.VideoError("所选字幕过长，请缩小时间范围。")
             lines.append(line)
-    return "\n".join(lines)
+    return "\n".join(lines), invalid
 
 
 async def caption_tracks(
@@ -283,10 +290,23 @@ async def caption_tracks(
         bilibili.validate_ranges(ranges, item.duration)
     available = []
     for track in item.tracks:
-        sample = await _captions(item, track, ranges, preview=True)
+        sample, _ = await _captions(item, track, ranges, preview=True)
         if sample:
             available.append(bilibili.CaptionTrack(track.id, "内置 · " + track.language, False, sample))
     return tuple(available)
+
+
+async def inspect_sources(url: str, *, owner: str, ranges: bilibili.Ranges = ()) -> bilibili.Inspection:
+    item = _require(owner, url)
+    if ranges:
+        bilibili.validate_ranges(ranges, item.duration)
+    result = bilibili.Inspection(audio="available" if item.has_audio else "unavailable")
+    for track in item.tracks:
+        text, invalid = await _captions(item, track, ranges)
+        if text:
+            captions = bilibili.CaptionTrack(track.id, "内置 · " + track.language, False, text)
+            result.add(captions, invalid, item.duration, ranges)
+    return result
 
 
 async def resolve(
@@ -297,7 +317,7 @@ async def resolve(
     if source != "asr":
         for track in item.tracks:
             if source in ("auto", track.id):
-                text = await _captions(item, track, ranges)
+                text, _ = await _captions(item, track, ranges)
                 if text:
                     return bilibili.Video(item.title, url, item.duration, transcript=text)
         if source != "auto":

@@ -6,7 +6,7 @@ import sqlite3
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from app import bilibili, media, notes
 from app.auth import require_user
@@ -19,6 +19,14 @@ router = APIRouter(
 _LEGACY_URL = r"https://www\.bilibili\.com/video/(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,19})/?(?:\?p=[1-9][0-9]{0,5})?"
 _SOURCE_LINE = re.compile(rf"视频来源：<({_LEGACY_URL})>(?:\r?\n|\Z)")
 _CUE = re.compile(r"^\[[0-9]{2}:[0-5][0-9]:[0-5][0-9]\]", re.M)
+
+
+class Provenance(BaseModel):
+    """Only display metadata and the approved time ranges, never staged file references."""
+    material: Literal["media", "subtitle", "audio", ""] = ""
+    author: str = ""
+    cover: str = ""
+    repairs: bilibili.Ranges = ()
 
 
 class Source(BaseModel):
@@ -34,6 +42,14 @@ class Source(BaseModel):
     prompt_version: int | None = None
     timestamps: bool = False
     selection: str = ""
+    provenance: Provenance | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_source(self, handler):
+        data = handler(self)
+        if not self.provenance:
+            data.pop("provenance", None)
+        return data
 
 
 class Correction(BaseModel):
@@ -54,7 +70,7 @@ class Correction(BaseModel):
 
 def _ensure_table(db: sqlite3.Connection) -> None:
     columns = {row["name"] for row in db.execute("PRAGMA table_info(note_sources)")}
-    if {"precise", "version", "detail", "prompt_version", "timestamps", "selection"} <= columns:
+    if {"precise", "version", "detail", "prompt_version", "timestamps", "selection", "provenance"} <= columns:
         return
     # Migrate under the same lock as the note insert. Never commit the caller's transaction.
     if not db.in_transaction:
@@ -74,7 +90,8 @@ def _ensure_table(db: sqlite3.Connection) -> None:
             detail TEXT,
             prompt_version INTEGER,
             timestamps INTEGER NOT NULL DEFAULT 0,
-            selection TEXT NOT NULL DEFAULT ''
+            selection TEXT NOT NULL DEFAULT '',
+            provenance TEXT
         )"""
     )
     columns = {row["name"] for row in db.execute("PRAGMA table_info(note_sources)")}
@@ -90,22 +107,27 @@ def _ensure_table(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE note_sources ADD COLUMN timestamps INTEGER NOT NULL DEFAULT 0")
     if "selection" not in columns:
         db.execute("ALTER TABLE note_sources ADD COLUMN selection TEXT NOT NULL DEFAULT ''")
+    if "provenance" not in columns:
+        db.execute("ALTER TABLE note_sources ADD COLUMN provenance TEXT")
 
 
 def save(
     db: sqlite3.Connection, owner_id: str, note_id: str, video: bilibili.Video,
     transcript: str, kind: str, template_id: str, *, precise: bool = False,
     detail: str | None = None, prompt_version: int | None = None, timestamps: bool = False, selection: str = "",
+    provenance: Provenance | None = None,
 ) -> None:
     """Insert in the caller's note transaction. Never retain temporary media URLs."""
-    url = media.resolved(video.url)
+    # A private attachment can be used even if a public share link cannot be expanded.
+    url = media.validate_url(video.url) if provenance and provenance.material else media.resolved(video.url)
     _ensure_table(db)
     result = db.execute(
         """INSERT INTO note_sources (note_id, owner_id, url, title, duration, transcript, kind, template_id, precise,
-           detail, prompt_version, timestamps, selection)
-           SELECT id, owner_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM notes WHERE id=? AND owner_id=?""",
+           detail, prompt_version, timestamps, selection, provenance)
+           SELECT id, owner_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM notes WHERE id=? AND owner_id=?""",
         (url, video.title, video.duration, transcript, kind, template_id, precise and kind == "asr",
-         detail, prompt_version, timestamps, selection, note_id, owner_id),
+         detail, prompt_version, timestamps, selection, provenance.model_dump_json() if provenance else None,
+         note_id, owner_id),
     )
     if result.rowcount == 0:
         raise HTTPException(404, "Note not found")
@@ -139,13 +161,16 @@ def get(owner_id: str, note_id: str, *, include_transcript: bool = True) -> Sour
         _ensure_table(db)
         row = db.execute(
             """SELECT s.url, s.title, s.duration, s.kind, s.template_id, s.precise, s.version, s.detail, s.prompt_version, s.timestamps, s.selection,
-                      CASE WHEN ? THEN s.transcript ELSE '' END AS transcript
+                      s.provenance, CASE WHEN ? THEN s.transcript ELSE '' END AS transcript
                FROM note_sources s JOIN notes n ON n.id=s.note_id AND n.owner_id=s.owner_id
                WHERE s.note_id=? AND s.owner_id=?""",
             (include_transcript, note_id, owner_id),
         ).fetchone()
         if row:
-            return Source(**dict(row))
+            data = dict(row)
+            if data["provenance"]:
+                data["provenance"] = Provenance.model_validate_json(data["provenance"])
+            return Source(**data)
         return _legacy(db, owner_id, note_id)
 
 

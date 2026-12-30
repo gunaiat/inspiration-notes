@@ -38,8 +38,16 @@ class ConnectionFailure(VideoError):
     """Only connectivity failures allow a preview from local history."""
 
 
+class AccessRestricted(VideoError):
+    """An explicit visitor, rights, or rate limit rather than a transport error."""
+
+
 class _Unavailable(VideoError):
     """A resource may be unavailable to guests while the audio is public."""
+
+
+class _GuestRestriction(_Unavailable, AccessRestricted):
+    """Login can be required for just one caption track."""
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,26 @@ class CaptionTrack:
     language: str
     automatic: bool
     sample: str = field(repr=False)
+
+
+@dataclass
+class Inspection:
+    """Only keep small display samples and aggregate diagnostics, never media URLs."""
+    tracks: list[CaptionTrack] = field(default_factory=list)
+    quality: dict[str, dict] = field(default_factory=dict)
+    audio: str = "unknown"
+    failure: VideoError | None = None
+
+    def add(self, track: CaptionTrack, invalid: int, duration: int, ranges: Ranges) -> None:
+        from app import subtitle_quality
+
+        quality = subtitle_quality.analyze(track.sample, duration, ranges)
+        if not quality["count"]:
+            return
+        quality["out_of_bounds"] += invalid
+        self.quality[track.id] = quality
+        sample = "\n".join(line[:200] for line in track.sample.splitlines()[:6])
+        self.tracks.append(CaptionTrack(track.id, track.language, track.automatic, sample))
 
 
 @dataclass(frozen=True)
@@ -142,8 +170,10 @@ async def _expand(client: httpx.AsyncBaseTransport, url: str) -> str:
 async def _json(client: httpx.AsyncBaseTransport, url: str, *, limit: int = 2 * 1024 * 1024, **params) -> dict:
     async with aclosing(await _get(client, url, **params)) as response:
         if response.status_code in (412, 429):
-            raise VideoError(_RESTRICTED)
-        if response.status_code in (401, 403, 404):
+            raise AccessRestricted(_RESTRICTED)
+        if response.status_code in (401, 403):
+            raise _GuestRestriction(_UNAVAILABLE)
+        if response.status_code == 404:
             raise _Unavailable(_UNAVAILABLE)
         if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
             raise VideoError(_INVALID)
@@ -162,8 +192,10 @@ async def _api(client: httpx.AsyncBaseTransport, endpoint: str, **params) -> dic
     result = await _json(client, _API + endpoint, **params)
     code = result.get("code")
     if code in (-352, -412, -509, -799):
-        raise VideoError(_RESTRICTED)
-    if code in (-101, -403, -404, 62002, 62004):
+        raise AccessRestricted(_RESTRICTED)
+    if code in (-101, -403):
+        raise _GuestRestriction(_UNAVAILABLE)
+    if code in (-404, 62002, 62004):
         raise _Unavailable(_UNAVAILABLE)
     if code != 0 or not isinstance(result.get("data"), dict):
         raise VideoError(_INVALID)
@@ -205,21 +237,23 @@ def slice_transcript(text: str, ranges: Ranges) -> str:
     return "\n".join(lines)
 
 
-def _transcript(track: dict, duration: int, ranges: Ranges = (), *, preview: bool = False) -> str:
+def _transcript(track: dict, duration: int, ranges: Ranges = (), *, preview: bool = False) -> tuple[str, int]:
     cues = track.get("body")
     if not isinstance(cues, list):
-        return ""
+        return "", 0
     lines = []
-    length = 0
+    length = invalid = 0
     for cue in cues:
         if not isinstance(cue, dict) or not isinstance(cue.get("content"), str):
-            return ""
+            invalid += 1
+            continue
         text = " ".join(cue["content"].split())
         if not text:
             continue
         start = cue.get("from")
-        if type(start) not in (float, int) or not 0 <= start <= duration:
-            return ""
+        if type(start) not in (float, int) or not 0 <= start < duration:
+            invalid += 1
+            continue
         if not _selected(int(start), ranges):
             continue
         minutes, seconds = divmod(int(start), 60)
@@ -235,15 +269,21 @@ def _transcript(track: dict, duration: int, ranges: Ranges = (), *, preview: boo
             raise VideoError(f"视频字幕超过 {MAX_TRANSCRIPT_CHARS:,} 字符，请分段导入字幕。")
         line.encode("utf-8")
         lines.append(line)
-    return "\n".join(lines)
+    return "\n".join(lines), invalid
 
 
-async def _tracks(client: httpx.AsyncBaseTransport, video: dict, cid: int) -> list[_Track]:
+async def _tracks(
+    client: httpx.AsyncBaseTransport, video: dict, cid: int, *, inspection: Inspection | None = None,
+) -> list[_Track]:
     try:
         player = await _api(client, "player/v2", bvid=video["bvid"], cid=cid)
-    except _Unavailable:
+    except _Unavailable as exc:
+        if inspection and isinstance(exc, AccessRestricted):
+            inspection.failure = exc
         return []
     subtitle = player.get("subtitle") or {}
+    if inspection and subtitle.get("need_login_subtitle"):
+        inspection.failure = AccessRestricted("B 站需要登录才能查看字幕。")
     if player.get("cid", cid) != cid or subtitle.get("need_login_subtitle"):
         return []
     entries = subtitle.get("subtitles")
@@ -272,16 +312,25 @@ async def _tracks(client: httpx.AsyncBaseTransport, video: dict, cid: int) -> li
 
 
 async def _read_track(
-    client: httpx.AsyncBaseTransport, track: _Track, duration: int, ranges: Ranges, *, preview: bool = False,
-) -> str:
+    client: httpx.AsyncBaseTransport, track: _Track, duration: int, ranges: Ranges, *,
+    preview: bool = False, inspection: Inspection | None = None,
+) -> tuple[str, int]:
     try:
         # A short requested interval may belong to a much longer raw subtitle file.
         data = await _json(client, track.url, limit=(8 if duration > 7200 else 2) * 1024 * 1024)
-        text = _transcript(data, duration, ranges, preview=preview)
+        text, invalid = _transcript(data, duration, ranges, preview=preview)
         text.encode("utf-8")
-        return text
-    except (_Unavailable, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
-        return ""
+        return text, invalid
+    except httpx.HTTPError:
+        if not preview:
+            raise
+        return "", 0
+    except _GuestRestriction as exc:
+        if inspection:
+            inspection.failure = exc
+        return "", 0
+    except (_Unavailable, httpx.InvalidURL, ValueError, RecursionError):
+        return "", 0
 
 
 async def caption_tracks(url: str, *, ranges: Ranges = ()) -> tuple[CaptionTrack, ...]:
@@ -292,7 +341,7 @@ async def caption_tracks(url: str, *, ranges: Ranges = ()) -> tuple[CaptionTrack
             validate_ranges(ranges, duration)
         available = []
         for track in (await _tracks(client, video, cid))[:_MAX_TRACKS]:
-            sample = await _read_track(client, track, duration, ranges, preview=True)
+            sample, _ = await _read_track(client, track, duration, ranges, preview=True)
             if sample:
                 available.append(CaptionTrack(track.id, track.language, track.automatic, sample))
         return tuple(available)
@@ -305,7 +354,7 @@ async def _captions(
     if source != "auto":
         tracks = [track for track in tracks if track.id == source]
     for track in tracks[:_MAX_TRACKS]:
-        text = await _read_track(client, track, duration, ranges)
+        text, _ = await _read_track(client, track, duration, ranges)
         if text:
             return text
     if source != "auto":
@@ -315,9 +364,9 @@ async def _captions(
 
 def _audio_url(playback: dict, duration: int) -> str:
     if playback.get("is_preview") or playback.get("is_drm"):
-        raise VideoError(_UNAVAILABLE)
+        raise AccessRestricted(_UNAVAILABLE)
     if playback.get("timelength", duration * 1000) < (duration - 2) * 1000:
-        raise VideoError("B 站仅返回部分音频，请手动导入完整字幕。")
+        raise _Unavailable("B 站仅返回部分音频，请手动导入完整字幕。")
     dash = playback.get("dash")
     candidates = []
     for track in (dash.get("audio") if isinstance(dash, dict) else None) or []:
@@ -329,7 +378,7 @@ def _audio_url(playback: dict, duration: int) -> str:
             if is_audio_url(url):
                 candidates.append((bandwidth if type(bandwidth) is int else 10**9, url))
     if not candidates:
-        raise VideoError("未找到可用的公开字幕或音频，请手动导入字幕。")
+        raise _Unavailable("未找到可用的公开字幕或音频，请手动导入字幕。")
     # Prefer the smallest AAC stream for speech recognition. Preserve CDN order on ties.
     return min(candidates, key=lambda pair: pair[0])[1]
 
@@ -350,7 +399,7 @@ async def resolve_part(client: httpx.AsyncBaseTransport, url: str) -> tuple[dict
         raise VideoError(_INVALID)
     rights = video.get("rights") or {}
     if any(rights.get(k) for k in ("pay", "ugc_pay", "ugc_pay_preview", "arc_pay")):
-        raise VideoError(_UNAVAILABLE)
+        raise AccessRestricted(_UNAVAILABLE)
     pages = video.get("pages") or [video]
     page = next((p for i, p in enumerate(pages, 1) if p.get("page", i) == part), None)
     if page is None:
@@ -374,6 +423,37 @@ async def _resolve(client: httpx.AsyncBaseTransport, url: str, source: str, rang
         return Video(title, canonical, duration, transcript=transcript)
     playback = await _api(client, "player/playurl", bvid=video["bvid"], cid=cid, qn=16, fnval=16)
     return Video(title, canonical, duration, audio_url=_audio_url(playback, duration))
+
+
+async def inspect_sources(url: str, *, ranges: Ranges = ()) -> Inspection:
+    """Probe public caption bodies and DASH metadata. Never request a media file."""
+    result = Inspection()
+    try:
+        async with _transport(35) as client:
+            video, cid, duration, _, _ = await resolve_part(client, validate_url(url))
+            if ranges:
+                validate_ranges(ranges, duration)
+            tracks = await _tracks(client, video, cid, inspection=result)
+            for track in tracks[:_MAX_TRACKS]:
+                text, invalid = await _read_track(client, track, duration, ranges, inspection=result)
+                if text:
+                    result.add(CaptionTrack(track.id, track.language, track.automatic, text),
+                               invalid, duration, ranges)
+            try:
+                playback = await _api(client, "player/playurl", bvid=video["bvid"], cid=cid, qn=16, fnval=16)
+                _audio_url(playback, duration)
+                result.audio = "available"
+                result.failure = None
+            except (AccessRestricted, _Unavailable) as exc:
+                result.audio = "unavailable"
+                result.failure = result.failure or exc
+    except _Unavailable as exc:
+        result.audio = "unavailable"
+        result.failure = exc
+    except VideoError as exc:
+        # Failure of an optional audio query must not discard usable subtitles.
+        result.failure = exc
+    return result
 
 
 @asynccontextmanager
