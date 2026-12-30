@@ -7,9 +7,10 @@ from app import bilibili
 
 _CUE = re.compile(r"^\[([0-9]{2}):([0-5][0-9]):([0-5][0-9])\]\s*(.+)$")
 _MIN_GAP = 45
-# The stored timestamp is a start, not an end. Leave time for the last
-# sentence and only suggest ranges for review, never automatically send audio.
-_GUARD = 5
+# Cue timestamps are approximate starts. Avoid transcribing the end of the
+# preceding sentence or the beginning of the next one a second time.
+_AFTER_CUE = 5
+_BEFORE_CUE = 2
 
 
 @dataclass
@@ -72,9 +73,10 @@ def analyze(text: str, duration: int, ranges: bilibili.Ranges = ()) -> dict:
         for second, _ in cues:
             if not start <= second < end:
                 continue
-            if second - cursor >= _MIN_GAP:
-                gaps.append(dict(start=cursor, end=second, kind="head" if cursor == start else "middle"))
-            cursor = second + _GUARD
+            stop = second - _BEFORE_CUE
+            if stop - cursor >= _MIN_GAP:
+                gaps.append(dict(start=cursor, end=stop, kind="head" if cursor == start else "middle"))
+            cursor = second + _AFTER_CUE
         if end - cursor >= _MIN_GAP:
             gaps.append(dict(start=cursor, end=end, kind="tail"))
 

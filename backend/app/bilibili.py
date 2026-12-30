@@ -1,6 +1,7 @@
 """Resolve one public Bilibili video part to timed captions or an AAC audio stream."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -94,6 +95,12 @@ class Inspection:
         self.quality[track.id] = quality
         sample = "\n".join(line[:200] for line in track.sample.splitlines()[:6])
         self.tracks.append(CaptionTrack(track.id, track.language, track.automatic, sample))
+
+    def mark_partial(self) -> None:
+        # A batch check of just one track cannot rule out the remaining tracks.
+        if not self.tracks and self.audio != "available":
+            self.audio = "unknown"
+            self.failure = VideoError("首选字幕未读取到内容，其他字幕轨尚未检测。")
 
 
 @dataclass(frozen=True)
@@ -347,16 +354,35 @@ async def caption_tracks(url: str, *, ranges: Ranges = ()) -> tuple[CaptionTrack
         return tuple(available)
 
 
+async def _caption_bodies(
+    client: httpx.AsyncBaseTransport, tracks: list[_Track], duration: int, ranges: Ranges,
+    *, inspection: Inspection | None = None,
+) -> AsyncIterator[tuple[_Track, str, int]]:
+    failure = None
+    found = False
+    for track in tracks[:_MAX_TRACKS]:
+        try:
+            text, invalid = await _read_track(client, track, duration, ranges, inspection=inspection)
+        except httpx.HTTPError as exc:
+            failure = exc
+            continue
+        if text:
+            found = True
+            yield track, text, invalid
+    # A transport failure does not establish that subtitles are absent. Try
+    # other eligible tracks first, but never start billable ASR on that basis.
+    if failure and not found:
+        raise failure
+
+
 async def _captions(
     client: httpx.AsyncBaseTransport, video: dict, cid: int, duration: int, source: str, ranges: Ranges,
 ) -> str:
     tracks = await _tracks(client, video, cid)
     if source != "auto":
         tracks = [track for track in tracks if track.id == source]
-    for track in tracks[:_MAX_TRACKS]:
-        text, _ = await _read_track(client, track, duration, ranges)
-        if text:
-            return text
+    async for _, text, _ in _caption_bodies(client, tracks, duration, ranges):
+        return text
     if source != "auto":
         raise VideoError("所选字幕不可用或在指定区间内没有内容，请重新预览字幕或选择语音转写。")
     return ""
@@ -425,7 +451,7 @@ async def _resolve(client: httpx.AsyncBaseTransport, url: str, source: str, rang
     return Video(title, canonical, duration, audio_url=_audio_url(playback, duration))
 
 
-async def inspect_sources(url: str, *, ranges: Ranges = ()) -> Inspection:
+async def inspect_sources(url: str, *, ranges: Ranges = (), preferred_only: bool = False) -> Inspection:
     """Probe public caption bodies and DASH metadata. Never request a media file."""
     result = Inspection()
     try:
@@ -434,11 +460,13 @@ async def inspect_sources(url: str, *, ranges: Ranges = ()) -> Inspection:
             if ranges:
                 validate_ranges(ranges, duration)
             tracks = await _tracks(client, video, cid, inspection=result)
-            for track in tracks[:_MAX_TRACKS]:
-                text, invalid = await _read_track(client, track, duration, ranges, inspection=result)
-                if text:
-                    result.add(CaptionTrack(track.id, track.language, track.automatic, text),
-                               invalid, duration, ranges)
+            candidates = tracks[:1] if preferred_only else tracks
+            async for track, text, invalid in _caption_bodies(client, candidates, duration, ranges, inspection=result):
+                result.add(CaptionTrack(track.id, track.language, track.automatic, text),
+                           invalid, duration, ranges)
+            if preferred_only and result.tracks:
+                # A batch will use the captions, so skip the optional DASH lookup.
+                return result
             try:
                 playback = await _api(client, "player/playurl", bvid=video["bvid"], cid=cid, qn=16, fnval=16)
                 _audio_url(playback, duration)
@@ -447,6 +475,8 @@ async def inspect_sources(url: str, *, ranges: Ranges = ()) -> Inspection:
             except (AccessRestricted, _Unavailable) as exc:
                 result.audio = "unavailable"
                 result.failure = result.failure or exc
+                if preferred_only and len(tracks) > 1:
+                    result.mark_partial()
     except _Unavailable as exc:
         result.audio = "unavailable"
         result.failure = exc

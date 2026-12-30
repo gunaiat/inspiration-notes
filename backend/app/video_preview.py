@@ -195,6 +195,32 @@ class TrackRequest(Selection):
         return media.validate_url(value)
 
 
+class InspectionRequest(TrackRequest):
+    preferred_only: bool = False
+    refresh: bool = False
+
+
+# Bound public samples separately from metadata. Never retain local files, saved
+# transcripts or exception tracebacks (which may reference signed media URLs).
+_inspections: dict[tuple[str, str, bilibili.Ranges, bool], tuple[float, bilibili.Inspection]] = {}
+
+
+async def _public_inspection(owner: str, payload: InspectionRequest) -> bilibili.Inspection:
+    key = owner, payload.url, payload.ranges, payload.preferred_only
+    hit = _inspections.get(key)
+    if hit and not payload.refresh and hit[0] > monotonic():
+        return hit[1]
+    _inspections.pop(key, None)
+    result = await platforms.inspect_sources(
+        payload.url, ranges=payload.ranges, preferred_only=payload.preferred_only,
+    )
+    if result.failure is None and (result.tracks or result.audio == "available"):
+        _inspections[key] = monotonic() + 60, result
+        while len(_inspections) > 128:
+            _inspections.pop(next(iter(_inspections)))
+    return result
+
+
 def _saved_tracks(owner: str, options: TrackRequest) -> list[dict]:
     base = options.url.removesuffix("?p=1")
     alias = base if "?" in base else base + "?p=1"
@@ -227,15 +253,16 @@ async def tracks(payload: TrackRequest, x_expected_account: str = Header(), owne
 
 
 @router.post("/inspect")
-async def inspect_sources(payload: TrackRequest, x_expected_account: str = Header(), owner: str = Depends(require_user)):
+async def inspect_sources(payload: InspectionRequest, x_expected_account: str = Header(), owner: str = Depends(require_user)):
     """Inspect candidate sources only. Audio availability is inferred from metadata, never a download."""
-    saved = await run_in_threadpool(_saved_tracks, owner, payload)
+    # The batch planner uses only public availability and gaps in the preferred track.
+    saved = [] if payload.preferred_only else await run_in_threadpool(_saved_tracks, owner, payload)
     local = media.local(payload.url)
     try:
         if local:
             result = await local_media.inspect_sources(payload.url, owner=owner, ranges=payload.ranges)
         else:
-            result = await platforms.inspect_sources(payload.url, ranges=payload.ranges)
+            result = await _public_inspection(owner, payload)
     except bilibili.VideoError as exc:
         result = bilibili.Inspection(failure=exc)
 

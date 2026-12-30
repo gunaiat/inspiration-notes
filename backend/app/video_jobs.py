@@ -483,13 +483,10 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
         video = bilibili.Video(source.title, source.url, source.duration, transcript=source.transcript)
     else:
         video = resolved or await _resolve(owner, task_id, payload)
+    # Keep ordinary captions intact, including deliberate repetitions. Uploaded
+    # subtitles are cleaned on import and repairs are cleaned when combined.
     text = video.transcript
     repairs = payload.repair_ranges if not source else ()
-    # Unstructured transcripts have no cue boundaries to sort or deduplicate.
-    if not source and re.match(r"^\[\d{2}:\d{2}:\d{2}\]", text):
-        text = subtitle_quality.clean(text, video.duration, payload.ranges)
-        if not text:
-            raise bilibili.VideoError("没有可用的字幕，请检查时间范围或选择语音转写。")
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请重新提交视频并使用自动转写。")
 

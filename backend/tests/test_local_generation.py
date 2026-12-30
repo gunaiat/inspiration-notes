@@ -99,19 +99,19 @@ def test_linked_file_repairs_only_confirmed_gaps_and_cleans_file(clients):
     extra = dict(media_url=url, subtitle="[00:00:00] 开头\n[00:01:00] 结尾", title="外语课")
     bad = bob.post(TASKS + "/generate", headers=BOB, json={**PRESET, "url": LINK, "supplement": extra})
     assert bad.status_code == 409
-    speech._recognize.return_value = "[00:00:04] 选区外\n[00:00:12] 补录\n[00:01:01] 选区外"
-    task = finished(alice, submit(alice, LINK, supplement=extra, repair_ranges=[[5, 60]]))
+    speech._recognize.return_value = "[00:00:04] 选区外\n[00:00:12] 补录\n[00:00:58] 结尾的开头\n[00:01:01] 选区外"
+    task = finished(alice, submit(alice, LINK, supplement=extra, repair_ranges=[[5, 58]]))
     assert task["status"] == "completed" and task["url"] == LINK and task["title"] == "外语课", task
     assert url not in str(task)
     speech._recognize.assert_awaited_once()
     segment = speech._recognize.await_args.args[1]
-    assert segment.start_ms == 5000 and abs(segment.end_ms - 60000) < 1000
+    assert segment.start_ms == 5000 and abs(segment.end_ms - 58000) < 1000
     speech._download.assert_not_awaited()
     assert not any(local_media._root().iterdir())
     assert alice.get("/api/ai/status").json()["calls"] == 1
     data = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
     assert data["transcript"] == "[00:00:00] 开头\n[00:00:12] 补录\n[00:01:00] 结尾"
-    assert data["provenance"]["repairs"] == [[5, 60]] and url not in str(data)
+    assert data["provenance"]["repairs"] == [[5, 58]] and url not in str(data)
     with closing(connect()) as db:
         assert url not in "\n".join(db.iterdump())
 
@@ -157,6 +157,35 @@ def test_linked_media_pause_requires_exact_attachment_and_keeps_video_url(client
     assert done["status"] == "completed" and done["url"] == LINK and done["title"] == "原视频", done
     assert alice.get("/api/ai/status").json()["calls"] == 1
     assert not any(local_media._root().iterdir())
+
+
+def test_paused_repairs_reuse_completed_gap_and_keep_guarded_boundaries(clients):
+    alice = clients[0]
+    waiting = Event()
+    starts = []
+
+    async def recognize(transport, segment, key, precise, model):
+        starts.append(segment.start_ms)
+        if len(starts) == 2:
+            waiting.set()
+            await asyncio.Future()
+        return "[00:00:12] 第一段" if segment.start_ms == 5000 else "[00:01:12] 第二段"
+
+    speech._recognize.side_effect = recognize
+    subtitle = "[00:00:00] 开头\n[00:01:00] 中间\n[00:02:00] 结尾"
+    extra = dict(media_url=stage(alice, 125), subtitle=subtitle)
+    repairs = [[5, 58], [65, 118]]
+    path = submit(alice, LINK, supplement=extra, repair_ranges=repairs)
+    assert waiting.wait(8)
+    paused = alice.post(path + "/pause", headers=ALICE).json()
+    assert paused["completed_asr"] == 1 and paused["needs_file"]
+    assert alice.post(path + "/resume", headers=ALICE, json={"attachment": stage(alice, 125)}).status_code == 202
+    done = finished(alice, path)
+    assert done["status"] == "completed" and starts == [5000, 65000, 65000], done
+    saved = alice.get("/api/notes/" + done["note_id"] + "/source", headers=ALICE).json()
+    assert saved["provenance"]["repairs"] == repairs
+    assert "第一段" in saved["transcript"] and "第二段" in saved["transcript"]
+    assert alice.get("/api/ai/status").json()["calls"] == 1
 
 
 def test_direct_generation_is_private_reuses_account_source_without_original(clients, monkeypatch):

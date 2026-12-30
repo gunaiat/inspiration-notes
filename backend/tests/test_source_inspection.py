@@ -2,12 +2,12 @@
 
 from collections import deque
 from contextlib import closing
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
-from app import bilibili, local_media, media_http, platform_extractor, speech, subtitle_quality
+from app import bilibili, local_media, media_http, platform_extractor, platforms, speech, subtitle_quality, video_preview
 from app.database import connect
 
 INSPECT = "/api/tasks/inspect"
@@ -33,8 +33,8 @@ def test_check_and_repair_respect_original_timeline_and_disjoint_selection():
         "count": 3, "duplicates": 2, "out_of_bounds": 2, "out_of_order": 1,
         "sparse": True, "last_second": 310,
         "gaps": [
-            {"kind": "head", "start": 0, "end": 50},
-            {"kind": "middle", "start": 55, "end": 120},
+            {"kind": "head", "start": 0, "end": 48},
+            {"kind": "middle", "start": 55, "end": 118},
             {"kind": "tail", "start": 125, "end": 200},
             {"kind": "tail", "start": 315, "end": 380},
         ],
@@ -45,6 +45,15 @@ def test_check_and_repair_respect_original_timeline_and_disjoint_selection():
     assert subtitle_quality.combine(cleaned, extra, 380, ranges) == (
         "[00:00:50] 这是重复的字幕\n[00:01:03] 补录\n[00:02:00] 结尾\n[00:05:10] 下一课"
     )
+
+
+def test_minimum_gap_applies_after_both_guards_but_tail_reaches_interval_end():
+    text = "[00:00:46] 开头\n[00:01:38] 结尾"
+    # The 44-second head is too short after guarding the following cue.
+    assert subtitle_quality.analyze(text, 148)["gaps"] == [
+        {"kind": "middle", "start": 51, "end": 96},
+        {"kind": "tail", "start": 103, "end": 148},
+    ]
 
 
 def test_no_short_pauses_or_missing_selection_in_suggestions_keep_intentional_repetitions():
@@ -108,6 +117,59 @@ def test_bili_read_entire_track_but_return_short_preview_only_no_signed_media(cl
     assert calls == ["/x/web-interface/view", "/x/player/v2", "/test", "/x/player/playurl"]
     speech.transcribe.assert_not_called()
     assert alice.get("/api/tasks").json() == []
+
+
+def test_batch_probe_only_checks_preferred_captions_and_skips_saved_text(clients, bili, monkeypatch):
+    calls, replies = bili
+    saved = Mock(side_effect=AssertionError("batch checks must not load private transcripts"))
+    monkeypatch.setattr(video_preview, "_saved_tracks", saved)
+    player = {"subtitle": {"subtitles": [
+        {"lan": "en", "subtitle_url": "//aisubtitle.hdslb.com/other"},
+        *PLAYER["subtitle"]["subtitles"],
+    ]}}
+    replies.extend([VIEW, player, {"body": [{"from": 0, "content": "首选字幕"}]}])
+    data = {"url": LINK, "preferred_only": True}
+    for _ in range(2):
+        response = clients[0].post(INSPECT, headers=ALICE, json=data)
+        report = response.json()
+        assert report["status"] == "captions" and report["saved"] == []
+        assert len(report["tracks"]) == 1 and "private" not in response.text
+    assert calls == ["/x/web-interface/view", "/x/player/v2", "/test"]
+    saved.assert_not_called()
+    assert clients[0].post(INSPECT, headers=ALICE, json={**data, "refresh": "yes"}).status_code == 422
+
+
+def test_inspection_cache_scopes_public_results_and_rereads_saved_notes(clients, monkeypatch):
+    alice, bob, _ = clients
+    clock = Mock(return_value=100)
+    probe = AsyncMock(return_value=bilibili.Inspection(audio="available"))
+    saved = Mock(return_value=[{"sample": "刚刚保存的内容"}])
+    monkeypatch.setattr(video_preview, "monotonic", clock)
+    monkeypatch.setattr(video_preview, "_saved_tracks", saved)
+    monkeypatch.setattr(platforms, "inspect_sources", probe)
+
+    def inspect(client=alice, headers=ALICE, **options):
+        response = client.post(INSPECT, headers=headers, json={"url": LINK, **options})
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    assert inspect()["saved"] == saved.return_value
+    saved.return_value = []
+    assert inspect()["saved"] == [] and probe.await_count == 1
+    inspect(ranges=[[5, 105]])
+    inspect(preferred_only=True)
+    inspect(bob, BOB)
+    assert probe.await_count == 4
+    clock.return_value = 161
+    inspect()
+    assert probe.await_count == 5
+    probe.side_effect = [bilibili.AccessRestricted("受限"), bilibili.ConnectionFailure("超时"),
+                         bilibili.Inspection(audio="unavailable"), bilibili.Inspection(audio="available")]
+    assert inspect(refresh=True)["status"] == "restricted"
+    assert inspect()["status"] == "unknown"
+    assert inspect()["status"] == "unavailable"
+    assert inspect()["status"] == inspect()["status"] == "audio"
+    assert probe.await_count == 9
 
 
 @pytest.mark.parametrize("replies,status,audio", [
@@ -177,5 +239,8 @@ def test_local_inspection_requires_matching_account_and_reports_invalid_embedded
     assert report["status"] == "captions" and report["audio"] == "unavailable"
     track, = report["tracks"]
     assert report["quality"][track["id"]]["out_of_bounds"] == 1
+    monkeypatch.delitem(local_media._files, url)
+    assert not alice.post(INSPECT, headers=ALICE, json=data).json()["tracks"]
+    monkeypatch.setitem(local_media._files, url, item)
     other = bob.post(INSPECT, headers=BOB, json=data)
     assert "private" not in other.text and "重点" not in other.text and not other.json()["tracks"]

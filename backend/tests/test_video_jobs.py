@@ -397,6 +397,19 @@ def test_regenerate_from_saved_asr_even_after_task_removal(clients):
     assert saved["template_id"] == "detailed"
 
 
+@pytest.mark.parametrize("source_mode", ["auto", "1234567890abcdef"])
+def test_ordinary_public_captions_preserve_repeated_practice_lines(clients, source_mode):
+    alice = clients[0]
+    transcript = "[00:00:03] 请跟我再读一遍\n[00:00:05] 请跟我再读一遍"
+    bilibili.resolve.return_value = bilibili.Video("跟读练习", CANONICAL, 30, transcript=transcript)
+    task = finished(alice, start(alice, source_mode=source_mode))
+    assert task["status"] == "completed", task
+    saved = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
+    assert saved["transcript"] == transcript
+    assert bailian.stream.call_args.kwargs["text"] == "请跟我再读一遍\n请跟我再读一遍"
+    speech.transcribe.assert_not_awaited()
+
+
 @pytest.mark.parametrize("speech_result", ["", "[00:00:45] 中间的讲解"])
 def test_repair_uses_specific_track_and_excludes_private_result_from_cache(clients, speech_result):
     alice = clients[0]
@@ -404,24 +417,24 @@ def test_repair_uses_specific_track_and_excludes_private_result_from_cache(clien
 
     async def resolve(link, *, source, ranges):
         if source == "asr":
-            assert link == CANONICAL and ranges == ((8, 60),)
+            assert link == CANONICAL and ranges == ((8, 58),)
             return AUDIO
         assert source == "1234567890abcdef" and not ranges
         return bilibili.Video("标题", CANONICAL, 240, transcript=original)
 
     async def recognize(url, *, on_progress, ranges, allow_silence, **options):
-        assert url == AUDIO.audio_url and ranges == ((8, 60),) and allow_silence
+        assert url == AUDIO.audio_url and ranges == ((8, 58),) and allow_silence
         await on_progress(1, 1)
         return speech_result
 
     bilibili.resolve.side_effect = resolve
     speech.transcribe.side_effect = recognize
-    job = start(alice, template_id="course", instructions="", source_mode="1234567890abcdef", repair_ranges=[[8, 60]])
+    job = start(alice, template_id="course", instructions="", source_mode="1234567890abcdef", repair_ranges=[[8, 58]])
     task = finished(alice, job)
     assert task["status"] == "completed" and alice.get(STATUS).json()["calls"] == 1, task
     saved = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
     assert saved["transcript"] == "\n".join(filter(None, ["[00:00:03] 开场", speech_result, "[00:01:00] 一段内容"]))
-    assert saved["provenance"]["repairs"] == [[8, 60]]
+    assert saved["provenance"]["repairs"] == [[8, 58]]
     speech.transcribe.assert_awaited_once()
     with closing(connect()) as db:
         video_cache._ensure(db)
@@ -439,6 +452,10 @@ def test_unapproved_or_stale_repairs_cannot_trigger_paid_requests(clients):
         assert result.status_code == 422
     path = start(alice, source_mode="1234567890abcdef", repair_ranges=[[8, 239]])
     assert "重新检测" in finished(alice, path)["message"]
+    # A selection made before the end guard was added needs fresh confirmation.
+    bilibili.resolve.return_value = bilibili.Video("旧预览", CANONICAL, 240, transcript="[00:00:03] 开场\n[00:01:00] 内容")
+    old = start(alice, source_mode="1234567890abcdef", repair_ranges=[[8, 60]])
+    assert "重新检测" in finished(alice, old)["message"]
     assert alice.get(STATUS).json()["calls"] == 0
     speech.transcribe.assert_not_awaited()
     bailian.stream.assert_not_called()

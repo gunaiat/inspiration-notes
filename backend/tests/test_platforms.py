@@ -138,6 +138,30 @@ def test_long_video_previews_and_caption_errors_do_not_trigger_asr(monkeypatch):
     assert read.await_count == 2
 
 
+def test_batch_inspection_only_reads_preferred_subtitle_and_leaves_alternatives_unconfirmed(monkeypatch):
+    public(monkeypatch, subtitles={"en": [{"ext": "vtt", "url": TRACK + "&lang=en"}],
+                                  "zh": [{"ext": "vtt", "url": TRACK}]})
+    read = AsyncMock(return_value=(b"", "text/vtt"))
+    monkeypatch.setattr(media_http, "read", read)
+    report = asyncio.run(platforms.inspect_sources(VIDEO, preferred_only=True))
+    read.assert_awaited_once_with(TRACK, "youtube")
+    assert not report.tracks and report.audio == "unknown" and "尚未检测" in str(report.failure)
+    read.return_value = (b"WEBVTT\n\n00:01.000 --> 00:02.000\nIntro", "text/vtt")
+    full = asyncio.run(platforms.inspect_sources(VIDEO))
+    assert [track.language for track in full.tracks] == ["zh", "en"]
+    assert read.await_count == 3
+
+
+def test_inspection_distinguishes_restricted_audio_from_unavailable_and_public_alternatives(monkeypatch):
+    protected = {"url": AUDIO, "has_drm": True}
+    public(monkeypatch, formats=[protected])
+    report = asyncio.run(platforms.inspect_sources(VIDEO))
+    assert report.audio == "unavailable" and isinstance(report.failure, bilibili.AccessRestricted)
+    public(monkeypatch, formats=[protected, *FORMATS])
+    report = asyncio.run(platforms.inspect_sources(VIDEO))
+    assert report.audio == "available" and report.failure is None
+
+
 def test_no_audio_or_no_guest_access_never_downgrades_to_unsafe_formats(monkeypatch):
     public(monkeypatch, formats=[
         {"url": AUDIO, "filesize": media_http.MAX_BYTES + 1}, {"url": AUDIO, "has_drm": True},
