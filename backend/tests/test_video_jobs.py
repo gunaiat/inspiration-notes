@@ -397,6 +397,53 @@ def test_regenerate_from_saved_asr_even_after_task_removal(clients):
     assert saved["template_id"] == "detailed"
 
 
+@pytest.mark.parametrize("speech_result", ["", "[00:00:45] 中间的讲解"])
+def test_repair_uses_specific_track_and_excludes_private_result_from_cache(clients, speech_result):
+    alice = clients[0]
+    original = "[00:00:03] 开场\n[00:01:00] 一段内容\n[00:01:00] 一段内容"
+
+    async def resolve(link, *, source, ranges):
+        if source == "asr":
+            assert link == CANONICAL and ranges == ((8, 60),)
+            return AUDIO
+        assert source == "1234567890abcdef" and not ranges
+        return bilibili.Video("标题", CANONICAL, 240, transcript=original)
+
+    async def recognize(url, *, on_progress, ranges, allow_silence, **options):
+        assert url == AUDIO.audio_url and ranges == ((8, 60),) and allow_silence
+        await on_progress(1, 1)
+        return speech_result
+
+    bilibili.resolve.side_effect = resolve
+    speech.transcribe.side_effect = recognize
+    job = start(alice, template_id="course", instructions="", source_mode="1234567890abcdef", repair_ranges=[[8, 60]])
+    task = finished(alice, job)
+    assert task["status"] == "completed" and alice.get(STATUS).json()["calls"] == 1, task
+    saved = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
+    assert saved["transcript"] == "\n".join(filter(None, ["[00:00:03] 开场", speech_result, "[00:01:00] 一段内容"]))
+    assert saved["provenance"]["repairs"] == [[8, 60]]
+    speech.transcribe.assert_awaited_once()
+    with closing(connect()) as db:
+        video_cache._ensure(db)
+        assert not db.execute("SELECT 1 FROM system_video_sources").fetchone()
+
+
+def test_unapproved_or_stale_repairs_cannot_trigger_paid_requests(clients):
+    alice = clients[0]
+    for bad in ({"source_mode": "asr"}, {"source_mode": "auto"}, {"precise_asr": False},
+                {"repair_ranges": [[3, 10], [9, 20]]}, {"cache_mode": "only"},
+                {"supplement": {"media_url": "https://example.org/test.mp3"}}):
+        result = alice.post(GENERATE, headers=ALICE, json={
+            **PAYLOAD, "source_mode": "1234567890abcdef", "repair_ranges": [[8, 240]], **bad,
+        })
+        assert result.status_code == 422
+    path = start(alice, source_mode="1234567890abcdef", repair_ranges=[[8, 239]])
+    assert "重新检测" in finished(alice, path)["message"]
+    assert alice.get(STATUS).json()["calls"] == 0
+    speech.transcribe.assert_not_awaited()
+    bailian.stream.assert_not_called()
+
+
 def test_large_captions_split_and_meter_as_one_task(clients):
     alice, _, _ = clients
     text = "\n".join(f"[00:{i // 60:02d}:{i % 60:02d}] " + "课程要点" * 25 for i in range(650))

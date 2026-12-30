@@ -15,13 +15,13 @@ from starlette.concurrency import run_in_threadpool
 
 from app import ai_usage, bailian, bilibili, long_notes, note_sources, notes, speech, tasks, timestamps, user_models
 from app import note_versions, organization, video_cache, video_checkpoints as checkpoints
-from app import local_media, media, platforms, task_activity
+from app import local_media, media, platforms, subtitle_quality, task_activity, video_materials
 from app.auth import require_user
 from app.database import connect
 from app.local_access import PrivateInputRoute, require_local_request
 from app.note_layout import format_note
 from app.video_preferences import Depth, WritingStyle
-from app.video_selection import Selection, correct
+from app.video_selection import Ranges, Selection, correct
 
 router = APIRouter(
     prefix="/api/tasks", tags=["video"], dependencies=[Depends(require_local_request)], route_class=PrivateInputRoute
@@ -50,6 +50,19 @@ class VideoInput(Selection):
     source_note_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     expected_source_version: int | None = Field(default=None, ge=0)
     fresh_audio: bool = False
+    supplement: video_materials.Supplement | None = Field(default=None, repr=False)
+    repair_ranges: Ranges = Field(default=(), max_length=10, strict=False)
+
+    @field_validator("repair_ranges", mode="before")
+    @classmethod
+    def repair_pairs(cls, value):
+        return Selection.pairs(value)
+
+    @property
+    def file_url(self) -> str | None:
+        if self.supplement:
+            return self.supplement.media_url
+        return self.url if media.local(self.url) else None
 
     @model_validator(mode="after")
     def compatible_source(self):
@@ -57,6 +70,21 @@ class VideoInput(Selection):
                 or (self.expected_source_version is not None and not self.source_note_id)
                 or (self.fresh_audio and self.source_mode != "asr")):
             raise ValueError("Conflicting transcript sources")
+        if self.supplement or self.repair_ranges:
+            if self.source_note_id or self.cache_mode != "auto":
+                raise ValueError("Private generation cannot use shared or saved sources")
+        if self.supplement and (media.local(self.url) or (self.supplement.subtitle and self.source_mode != "auto")):
+            raise ValueError("Expected a public link and a single subtitle source")
+        if self.supplement and self.supplement.public_captions and self.source_mode in ("auto", "asr"):
+            raise ValueError("Select a public subtitle track")
+        if self.repair_ranges:
+            if (not self.allow_asr or not self.precise_asr or self.source_mode == "asr"
+                    or (self.source_mode == "auto" and not (self.supplement and self.supplement.subtitle))):
+                raise ValueError("Choose the exact caption track before requesting transcription")
+            try:
+                bilibili.validate_ranges(self.repair_ranges, 359999)
+            except bilibili.VideoError:
+                raise ValueError("Invalid repair intervals") from None
         return self
 
     @field_validator("url")
@@ -81,7 +109,7 @@ class _Request(BaseModel):
 
 def preset_for(p: VideoInput, config: user_models.ModelConfig, recognizer: user_models.ModelConfig) -> str | None:
     if (media.local(p.url) or config.base_url or recognizer.personal_asr or p.source_note_id or p.instructions or p.glossary
-            or p.fresh_audio or not p.allow_asr or not p.precise_asr):
+            or p.fresh_audio or not p.allow_asr or not p.precise_asr or p.supplement or p.repair_ranges):
         return None
     return video_cache.preset_key(p.template_id, p.note_type, p.template, p.detail, p.prompt_version, p.style)
 
@@ -229,7 +257,13 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
     )
     with _transaction(owner, task.id) as (db, claim):
         _ensure_idle(db, owner)
-        if media.local(payload.url):
+        if payload.supplement:
+            task.title = payload.supplement.title or None
+            if payload.file_url:
+                filename = claim(payload.file_url)
+                task.title = task.title or filename
+            task.message = "正在检查补充素材"
+        elif media.local(payload.url):
             task.title = source.title if source else claim(payload.url)
             if not source:
                 task.message = "正在读取文件并检查内置字幕"
@@ -246,12 +280,14 @@ def _enqueue(owner: str, payload: VideoInput, version: int) -> tuple[tasks.Task,
             asr_base_url=recognizer.base_url, personal_asr=recognizer.personal_asr,
         )
         checkpoints.write(db, owner, task.id, "request", request.model_dump_json())
+        if payload.supplement and payload.file_url:
+            checkpoints.write(db, owner, task.id, "attachment", payload.file_url)
         if source:
             checkpoints.write(db, owner, task.id, "source", source.model_dump_json())
     return task, work
 
 
-def _resume(owner: str, task_id: str, batch: str | None = None) -> tuple[tasks.Task, _Work]:
+def _resume(owner: str, task_id: str, batch: str | None = None, attachment: str | None = None) -> tuple[tasks.Task, _Work]:
     with _transaction(owner, task_id) as (db, claim):
         row = db.execute(
             """SELECT status, charged, url, completed_asr, completed_chapters
@@ -284,6 +320,9 @@ def _resume(owner: str, task_id: str, batch: str | None = None) -> tuple[tasks.T
             request.payload.url = media.validate_url(row["url"])
         except (ValueError, KeyError):
             raise HTTPException(409, "Source unavailable") from None
+        expected = request.payload.supplement.media_url if not source and request.payload.supplement else None
+        if expected != attachment:
+            raise HTTPException(409, "Attachment mismatch")
         config, recognizer = user_models.video_configuration(owner, request.payload.model_mode)
         if final is None:
             if (config.model, config.base_url) != (request.model, request.base_url):
@@ -303,8 +342,8 @@ def _resume(owner: str, task_id: str, batch: str | None = None) -> tuple[tasks.T
                    ("正在开始队列任务" if batch else "正在恢复任务", request.model, task_id))
         checkpoints.tick(db, task_id, running=True)
         task_activity.record(db, task_id, "resolve")
-        if not source and media.local(request.payload.url):
-            claim(request.payload.url)
+        if not source and request.payload.file_url:
+            claim(request.payload.file_url)
     return tasks.get_task(task_id, owner), _Work(
         request.payload, config, source, recognizer, parts.get("asr", {}), parts.get("chapter", {}), final, bool(row["charged"]),
     )
@@ -369,7 +408,8 @@ def _save(
         video = bilibili.Video(source.title, source.url, source.duration)
         note_sources.save(db, owner, saved.id, video, source.transcript, source.kind, work.payload.template_id,
                           precise=source.precise, detail=work.payload.detail, prompt_version=work.payload.prompt_version,
-                          timestamps=bool(work.payload.style and work.payload.style.timestamps), selection=source.selection)
+                          timestamps=bool(work.payload.style and work.payload.style.timestamps), selection=source.selection,
+                          provenance=source.provenance)
         if preset := work.preset:
             if not cached_model:
                 video_cache.publish(db, source, preset, model, markdown, work.payload.variant)
@@ -386,7 +426,8 @@ def _save(
 
 async def _resolve(owner: str, task_id: str, payload: VideoInput) -> bilibili.Video:
     async def read() -> bilibili.Video:
-        return await media.resolve(owner, payload.url, payload.source_mode, payload.ranges)
+        return await video_materials.resolve(owner, payload.url, payload.source_mode, payload.ranges,
+                                             payload.supplement, payload.repair_ranges)
 
     try:
         return await read()
@@ -443,6 +484,12 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
     else:
         video = resolved or await _resolve(owner, task_id, payload)
     text = video.transcript
+    repairs = payload.repair_ranges if not source else ()
+    # Unstructured transcripts have no cue boundaries to sort or deduplicate.
+    if not source and re.match(r"^\[\d{2}:\d{2}:\d{2}\]", text):
+        text = subtitle_quality.clean(text, video.duration, payload.ranges)
+        if not text:
+            raise bilibili.VideoError("没有可用的字幕，请检查时间范围或选择语音转写。")
     if not text and not payload.allow_asr:
         raise bilibili.VideoError("未找到公开字幕，请重新提交视频并使用自动转写。")
 
@@ -463,7 +510,8 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
     async def recognize(index: int, total: int) -> None:
         nonlocal charged
         timed = payload.precise_asr or work.recognizer.personal_asr
-        await progress("transcribing", f"正在转写音频，第 {index} / {total} 段", "transcribe",
+        action = "补录字幕" if repairs else "转写音频"
+        await progress("transcribing", f"正在{action}，第 {index} / {total} 段", "transcribe",
                        done=index - 1, total=total, asr_model=work.recognizer.model if timed else speech._STANDARD)
         if not charged:
             await run_in_threadpool(checkpoints.charge, owner, task_id)
@@ -472,20 +520,26 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
     async def segment(index: int, data: str) -> None:
         await run_in_threadpool(checkpoints.store, owner, task_id, "asr", data, index)
 
-    if not text:
+    if not text or repairs:
         asr = work.recognizer
         if not asr.api_key:
-            raise speech.SpeechError("视频没有公开字幕，请在模型设置中配置语音识别或联系管理员。")
-        local = media.local(video.url)
+            raise speech.SpeechError("请在模型设置中配置语音识别或联系管理员。")
+        local = payload.file_url
         await prepare("split" if local else "download", 0, None)
-        text = await speech.transcribe(
+        transcribed = await speech.transcribe(
             video.audio_url, api_key=asr.api_key, model=asr.model, base_url=asr.base_url,
             on_progress=recognize, precise=payload.precise_asr or asr.personal_asr,
             completed=work.asr, on_checkpoint=segment,
-            local_path=local_media.path(owner, video.url) if local else None,
+            local_path=local_media.path(owner, local) if local else None,
             external=not local and platforms.platform(video.url) != "bilibili", on_stage=prepare,
-            **({"ranges": payload.ranges} if payload.ranges else {}),
+            **({"ranges": repairs or payload.ranges} if repairs or payload.ranges else {}),
+            **({"allow_silence": True} if repairs else {}),
         )
+        if repairs:
+            extra = subtitle_quality.clean(transcribed, video.duration, repairs)
+            text = subtitle_quality.combine(text, extra, video.duration, payload.ranges)
+        else:
+            text = transcribed
     if not source and payload.glossary:
         text = correct(text, payload.glossary)
     if not text.strip() or len(text) > bilibili.MAX_TRANSCRIPT_CHARS:
@@ -512,6 +566,7 @@ async def _generate(owner: str, task_id: str, work: _Work, resolved: bilibili.Vi
             kind="captions" if video.transcript else "asr", template_id=payload.template_id,
             precise=not video.transcript and (payload.precise_asr or work.recognizer.personal_asr),
             selection=payload.selection,
+            provenance=video_materials.provenance(payload.supplement, repairs),
         )
     if not work.source or (work.preset and not work.chapters and not work.final):
         await run_in_threadpool(checkpoints.store, owner, task_id, "source", source.model_dump_json())
@@ -564,8 +619,8 @@ def _launch(owner: str, task: tasks.Task, work: _Work) -> tasks.Task:
 
     def cleanup(_: asyncio.Task) -> None:
         _jobs.pop(task.id, None)
-        if media.local(task.url):
-            local_media.release(owner, task.url, task.id)
+        if work.payload.file_url:
+            local_media.release(owner, work.payload.file_url, task.id)
 
     job.add_done_callback(cleanup)
     return task
@@ -582,9 +637,15 @@ async def generate(
     return _launch(owner, task, work)
 
 
+class ResumeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attachment: str = Field(pattern=r"^local-media://[0-9a-f]{64}$")
+
+
 @router.post("/{task_id}/resume", status_code=202, response_model_exclude_none=True)
-async def resume(task_id: str, x_expected_account: str = Header(), owner: str = Depends(require_user)) -> tasks.Task:
-    task, work = await run_in_threadpool(_resume, owner, task_id)
+async def resume(task_id: str, payload: ResumeInput | None = None, x_expected_account: str = Header(),
+                 owner: str = Depends(require_user)) -> tasks.Task:
+    task, work = await run_in_threadpool(_resume, owner, task_id, attachment=payload.attachment if payload else None)
     return _launch(owner, task, work)
 
 

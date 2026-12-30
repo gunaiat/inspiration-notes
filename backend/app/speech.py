@@ -343,6 +343,7 @@ async def transcribe(
     model: str = DEFAULT_ASR_MODEL, base_url: str | None = None,
     ranges: bilibili.Ranges = (), local_path: Path | None = None, external: bool = False,
     on_stage: StageProgress | None = None,
+    allow_silence: bool = False,
 ) -> str:
     """Reuse verified segments. Report one-based progress only before new ASR calls."""
     if ranges:
@@ -390,6 +391,6 @@ async def transcribe(
         raise SpeechError("无法获取音轨或连接转写服务，请检查网络后重试。") from None
     except (OSError, RuntimeError):
         raise SpeechError("音轨处理失败，请检查本机 FFmpeg 和临时磁盘空间。") from None
-    if not lines:
+    if not lines and not allow_silence:
         raise SpeechError("没有识别到有效语音，请检查视频内容或手动导入文字稿。")
     return "\n".join(lines)

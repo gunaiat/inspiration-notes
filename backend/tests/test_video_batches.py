@@ -71,7 +71,7 @@ def test_v3_batch_preview_and_queue_use_the_same_frozen_preferences(clients):
     assert all(p["free"] for p in alice.post(API + "/preview", headers=ALICE, json=options).json())
     changed = {**options, "writing": {"tables": "prefer", "layout": "compact"}}
     assert alice.post("/api/tasks/preview", headers=ALICE, json=changed).json()["cache"] == "source"
-    assert not any(p["free"] for p in alice.post(API + "/preview", headers=ALICE, json=changed).json())
+    assert all(p["source_cached"] and not p["free"] for p in alice.post(API + "/preview", headers=ALICE, json=changed).json())
     free = {**PLAN, "items": [{**item, "free": True} for item in ITEMS]}
     assert alice.post(API, headers=ALICE, json={**free, "options": changed}).status_code == 409
     start(alice, {**free, "options": options})

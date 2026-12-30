@@ -48,7 +48,9 @@ class BatchInput(BaseModel):
     folder_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
-def _catalog(db: sqlite3.Connection, owner: str, urls: list[str], preset: str | None) -> tuple[set[str], set[str]]:
+def _catalog(
+    db: sqlite3.Connection, owner: str, urls: list[str], preset: str | None,
+) -> tuple[set[str], set[str], set[str]]:
     # Only compare source URLs and existence. Never read another user's notes or load cached transcripts.
     note_sources._ensure_table(db)
     wanted = set(urls)
@@ -73,34 +75,38 @@ def _catalog(db: sqlite3.Connection, owner: str, urls: list[str], preset: str | 
         if normalized in wanted:
             present.add(normalized)
     cached = set()
+    sources = set()
     if preset:
         video_cache._ensure(db)
         for i in range(0, len(urls), 200):
             chunk = urls[i:i + 200]
-            cached.update(r[0] for r in db.execute(
-                f"""SELECT url FROM system_video_results WHERE preset=? AND
-                    url IN ({','.join('?' for _ in chunk)}) AND model!='' AND markdown!=''""",
+            for row in db.execute(
+                f"""SELECT s.url, r.url AS complete FROM system_video_sources s
+                    LEFT JOIN system_video_results r ON r.url=s.url AND r.preset=? AND r.model!='' AND r.markdown!=''
+                    WHERE s.url IN ({','.join('?' for _ in chunk)})""",
                 (preset, *chunk),
-            ))
-    return present, cached
+            ):
+                (cached if row["complete"] else sources).add(row["url"])
+    return present, cached, sources
 
 
 def _plan(owner: str, info: bilibili.Metadata, selected: int, preset: str | None) -> list[dict]:
     with closing(notes._connect()) as db, db:
         urls = [part.url for part in info.parts]
         aliases = [info.av_url + (f"?p={p.part}" if p.part != 1 else "") for p in info.parts] if info.av_url else []
-        present, cached = _catalog(db, owner, urls + aliases, preset)
+        present, cached, sources = _catalog(db, owner, urls + aliases, preset)
     return [
         dict(url=part.url, part=part.part, duration=part.duration, selected=selected == part.part,
              title=(info.title if len(info.parts) == 1 else f"{info.title} · P{part.part} {part.title}")[:300],
-             existing=part.url in present or bool(aliases and aliases[index] in present), free=part.url in cached)
+             existing=part.url in present or bool(aliases and aliases[index] in present), free=part.url in cached,
+             **({"source_cached": True} if part.url in sources else {}))
         for index, part in enumerate(info.parts)
     ]
 
 
 @router.post("/preview")
 async def preview(payload: video_jobs.VideoInput, owner: Owner, version: Version) -> list[dict]:
-    if payload.source_note_id or payload.variant or media.local(payload.url):
+    if payload.source_note_id or payload.variant or payload.supplement or payload.repair_ranges or media.local(payload.url):
         raise HTTPException(422, "指定原文或区间请使用单个视频模式。")
     config, asr = await run_in_threadpool(user_models.video_configuration, owner, payload.model_mode, expected_version=version)
     preset = video_jobs.preset_for(payload, config, asr)
@@ -125,7 +131,7 @@ def _create(owner: str, payload: BatchInput, version: int) -> str:
     urls = [item.url for item in payload.items]
     options = payload.options
     if (len(set(urls)) != len(urls) or options.source_note_id or options.cache_mode != "auto"
-            or options.variant or media.local(options.url)):
+            or options.variant or options.supplement or options.repair_ranges or media.local(options.url)):
         raise HTTPException(422, "请去除重复的分 P，并直接使用视频链接。")
     config, asr = user_models.video_configuration(owner, options.model_mode, expected_version=version)
     preset = video_jobs.preset_for(options, config, asr)
@@ -138,7 +144,7 @@ def _create(owner: str, payload: BatchInput, version: int) -> str:
         usage = ai_usage._account(db, owner)
         if payload.folder_id and not organization.folder_exists(db, owner, payload.folder_id):
             raise HTTPException(409, "目标文件夹已不存在，请刷新后重新选择。")
-        existing, cached = _catalog(db, owner, urls, preset)
+        existing, cached, _ = _catalog(db, owner, urls, preset)
         if any((not i.existing and i.url in existing) or (i.free and i.url not in cached) for i in payload.items):
             raise HTTPException(409, "已有笔记或缓存状态发生变化，请重新解析后确认。")
         new = len(set(urls) - cached)

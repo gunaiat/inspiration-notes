@@ -12,7 +12,7 @@ import wave
 import imageio_ffmpeg
 import pytest
 
-from app import bailian, local_media, media_http, speech, tasks, video_cache, video_jobs
+from app import bailian, bilibili, local_media, media_http, platforms, speech, tasks, video_cache, video_jobs
 from app.database import connect
 
 ALICE = {"X-Expected-Account": "alice@example.com"}
@@ -20,6 +20,7 @@ BOB = {"X-Expected-Account": "bob@example.com"}
 MEDIA = "/api/local-media"
 TASKS = "/api/tasks"
 PRESET = {"note_type": "课程笔记", "template_id": "course", "template": "请整理以下内容。"}
+LINK = "https://www.youtube.com/watch?v=12345_678-A"
 
 
 def audio(seconds=5):
@@ -64,6 +65,98 @@ def offline(monkeypatch):
     monkeypatch.setattr(speech, "_download", AsyncMock(side_effect=AssertionError("network download")))
     monkeypatch.setattr(video_cache, "matching", Mock(side_effect=AssertionError("shared cache lookup")))
     monkeypatch.setattr(video_cache, "publish", Mock(side_effect=AssertionError("shared cache publication")))
+
+
+def test_supplement_keeps_link_private_on_failed_metadata_and_reuses_original(clients, monkeypatch):
+    alice, bob, _ = clients
+    monkeypatch.setattr(platforms, "metadata", AsyncMock(side_effect=bilibili.VideoError("平台限制")))
+    monkeypatch.setattr(platforms, "resolve", AsyncMock(side_effect=AssertionError("public media")))
+    cover = "https://i.ytimg.com/vi/12345_678-A/hqdefault.jpg"
+    extra = dict(title="技术课", author="讲师", duration=180, cover=cover,
+                 subtitle="[00:00:10] 不在范围内\n[00:00:50] 给特\n[00:00:45] 开场\n[00:00:50] 给特")
+    task = finished(alice, submit(alice, LINK + "&t=20", supplement=extra, ranges=[[40, 80]], glossary="给特=Git"))
+    assert task["status"] == "completed" and task["url"] == LINK, task
+    note = "/api/notes/" + task["note_id"]
+    assert alice.get(note).json()["content"].startswith("视频来源：<" + LINK + ">")
+    data = alice.get(note + "/source", headers=ALICE).json()
+    assert data["transcript"] == "[00:00:45] 开场\n[00:00:50] Git" and data["selection"] == "[[40,80]]"
+    assert data["provenance"] == dict(material="subtitle", author="讲师", cover=cover, repairs=[])
+    body = dict(**PRESET, url=LINK, instructions="private")
+    preview = alice.post(TASKS + "/preview", headers=ALICE, json=body).json()
+    assert preview["offline"] and preview["author"] == "讲师" and preview["cover"] == cover
+    assert preview["notes"][0]["id"] == task["note_id"] and preview["cache"] == "none"
+    assert bob.post(TASKS + "/preview", headers=BOB, json=body).status_code == 422
+    second = finished(alice, submit(alice, LINK, source_note_id=task["note_id"]))
+    assert second["status"] == "completed"
+    assert alice.get("/api/notes/" + second["note_id"] + "/source", headers=ALICE).json()["provenance"] == data["provenance"]
+    speech._recognize.assert_not_awaited()
+    platforms.resolve.assert_not_awaited()
+
+
+def test_linked_file_repairs_only_confirmed_gaps_and_cleans_file(clients):
+    alice, bob, _ = clients
+    url = stage(alice, 120)
+    extra = dict(media_url=url, subtitle="[00:00:00] 开头\n[00:01:00] 结尾", title="外语课")
+    bad = bob.post(TASKS + "/generate", headers=BOB, json={**PRESET, "url": LINK, "supplement": extra})
+    assert bad.status_code == 409
+    speech._recognize.return_value = "[00:00:04] 选区外\n[00:00:12] 补录\n[00:01:01] 选区外"
+    task = finished(alice, submit(alice, LINK, supplement=extra, repair_ranges=[[5, 60]]))
+    assert task["status"] == "completed" and task["url"] == LINK and task["title"] == "外语课", task
+    assert url not in str(task)
+    speech._recognize.assert_awaited_once()
+    segment = speech._recognize.await_args.args[1]
+    assert segment.start_ms == 5000 and abs(segment.end_ms - 60000) < 1000
+    speech._download.assert_not_awaited()
+    assert not any(local_media._root().iterdir())
+    assert alice.get("/api/ai/status").json()["calls"] == 1
+    data = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
+    assert data["transcript"] == "[00:00:00] 开头\n[00:00:12] 补录\n[00:01:00] 结尾"
+    assert data["provenance"]["repairs"] == [[5, 60]] and url not in str(data)
+    with closing(connect()) as db:
+        assert url not in "\n".join(db.iterdump())
+
+
+def test_public_caption_gaps_can_use_private_audio_without_online_download(clients, monkeypatch):
+    alice = clients[0]
+    audio = stage(alice, 65)
+    track = "1234567890abcdef"
+    public = bilibili.Video("公开原文", LINK, 65, transcript="[00:00:10] 视频开头")
+    monkeypatch.setattr(platforms, "resolve", AsyncMock(return_value=public))
+    speech._recognize.return_value = "[00:00:32] 仅从文件补录"
+    extra = {"media_url": audio, "public_captions": True}
+    task = finished(alice, submit(alice, LINK, supplement=extra, source_mode=track, repair_ranges=[[15, 65]]))
+    assert task["status"] == "completed", task
+    platforms.resolve.assert_awaited_once_with(LINK, source=track, ranges=())
+    speech._download.assert_not_awaited()
+    data = alice.get("/api/notes/" + task["note_id"] + "/source", headers=ALICE).json()
+    assert data["transcript"] == "[00:00:10] 视频开头\n[00:00:32] 仅从文件补录"
+    assert data["provenance"]["material"] == "audio"
+    assert not any(local_media._root().iterdir())
+
+
+def test_linked_media_pause_requires_exact_attachment_and_keeps_video_url(clients):
+    alice = clients[0]
+    waiting = Event()
+
+    async def pause(*args):
+        waiting.set()
+        await asyncio.Future()
+
+    speech._recognize.side_effect = pause
+    file = stage(alice)
+    path = submit(alice, LINK, supplement={"media_url": file, "title": "原视频"})
+    assert waiting.wait(8)
+    paused = alice.post(path + "/pause", headers=ALICE).json()
+    assert paused["needs_file"] and paused["url"] == LINK and file not in str(paused)
+    assert not any(local_media._root().iterdir())
+    assert alice.post(path + "/resume", headers=ALICE).status_code == 409
+    assert alice.post(path + "/resume", headers=ALICE, json={"attachment": "local-media://" + "0"*64}).status_code == 409
+    speech._recognize.side_effect = None
+    assert alice.post(path + "/resume", headers=ALICE, json={"attachment": stage(alice)}).status_code == 202
+    done = finished(alice, path)
+    assert done["status"] == "completed" and done["url"] == LINK and done["title"] == "原视频", done
+    assert alice.get("/api/ai/status").json()["calls"] == 1
+    assert not any(local_media._root().iterdir())
 
 
 def test_direct_generation_is_private_reuses_account_source_without_original(clients, monkeypatch):
