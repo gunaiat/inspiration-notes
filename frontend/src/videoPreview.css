@@ -18,6 +18,23 @@
 .preview-notes button { background: transparent; border: none; text-align: left; color: inherit; padding: 10px 0 0; width: 100%; justify-content: space-between; font-size: 13px; flex-wrap: wrap; gap: 4px; overflow-wrap: anywhere; }
 .preview-notes button:hover strong { text-decoration: underline; }
 .preview-notes button span { color: #5a7365; font-size: 12px; }
+.link-materials { margin-top: 14px; color: #536e5f; font-size: 13px; }
+.material-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.material-actions span { margin-right: auto; font-weight: 600; }
+.material-actions button {
+  border: 1px solid #d6e4d9; padding: 7px 11px; color: #365f4a; background: white;
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px; border-radius: 8px;
+}
+.material-actions button:hover, .material-actions button[aria-pressed=true] { background: #f0f6f1; border-color: #9ab6a2; }
+.material-content { margin: 10px 0; padding: 14px 16px; border: 1px solid #dae7de; border-radius: 12px; background: #fbfdfb; }
+.material-content > p { margin: 0; line-height: 1.7; color: #556e5f; }
+.material-content > * + * { margin-top: 12px; }
+.material-content > p:last-child:not(:first-child) { margin-top: 10px; }
+.material-content > .material-warning { color: #875320; background: #fff5e4; padding: 8px 12px; border-radius: 8px; }
+@media (max-width: 570px) {
+  .material-actions span { flex-basis: 100%; }
+  .material-content { padding: 10px; }
+}
 .preset-more { margin-top: 10px; }
 .preset-more .text-button { color: #4b735d; font-size: 12px; padding: 2px 0; }
 .video-type[data-type=technical] span { background: #edf1ff; color: #54679a; }

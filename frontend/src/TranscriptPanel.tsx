@@ -81,7 +81,10 @@ export default function TranscriptPanel({ source, cues, account, id, onSource }:
   const [notice, setNotice] = useState('')
   const query = filter.trim()
   const rows = useMemo(() => matchingCues(cues, query), [cues, query])
-  const kind = source.kind === 'captions' ? isLocalMedia(source.url) ? '内置字幕' : '公开字幕' : source.precise ? '句级转写' : '分段转写'
+  const { material, repairs } = source.provenance ?? {}
+  const kind = (source.kind === 'captions' ? material === 'subtitle' ? '补充字幕'
+    : material === 'media' || isLocalMedia(source.url) ? '内置字幕' : '公开字幕'
+    : source.precise ? '句级转写' : '分段转写') + (repairs?.length ? ' · 补录区间 ' + repairs.length + ' 段' : '')
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), 3000)

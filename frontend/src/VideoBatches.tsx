@@ -1,14 +1,29 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { batchApi, batchLinks, allowed, estimate, mergeParts, pending, running,
-  type Batch, type BatchPart, type QueueAction } from './batchApi'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
+import { batchApi, batchLinks, allowed, estimate, inspectParts, mergeParts, pending, running,
+  type Batch, type BatchPart, type PartCheck, type QueueAction } from './batchApi'
 import type { AiStatus } from './aiApi'
 import { taskStatusNames, type GenerateTaskInput } from './tasksApi'
 import { organizationApi, folderOptions, type Folder } from './organizationApi'
 import { formatTime } from './videoTimeline'
 import { platformName, publicPlatforms } from './videoLink'
 import './batch.css'
+import './sourceAssessment.css'
 
 const message = (err: unknown) => err instanceof Error ? err.message : '暂时无法处理，请稍后重试。'
+
+function PartStatus({ part, active, check }: { part: BatchPart; active: boolean; check?: PartCheck }) {
+  if (part.free || part.duration > 7200) return null
+  if (part.source_cached) return <span className="batch-source">复用原文 · 无需转写</span>
+  if (!check) return <span className="batch-source">{active ? '检测字幕和音轨…' : '勾选后检测来源'}</span>
+  const labels = {
+    captions: check.gaps ? '字幕有空档 · 可在单条生成中补录' : '可使用字幕',
+    audio: '可尝试语音转写 · 可能另计费用',
+    unknown: '来源待确认 · 生成时再尝试',
+    restricted: '平台限制访问 · 已跳过',
+    unavailable: '未找到字幕或音轨 · 已跳过',
+  }
+  return <span className="batch-source" data-warn={check.gaps || !['captions', 'audio'].includes(check.status)}>{labels[check.status]}</span>
+}
 
 interface PlannerProps {
   account: string
@@ -26,6 +41,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   const [text, setText] = useState(initial)
   const [parts, setParts] = useState<BatchPart[]>([])
   const [checked, setChecked] = useState(new Set<string>())
+  const [checks, setChecks] = useState<Record<string, PartCheck>>({})
   const [skip, setSkip] = useState(true)
   const [folders, setFolders] = useState<Folder[]>([])
   const [folder, setFolder] = useState('')
@@ -44,11 +60,19 @@ export function BatchPlanner({ account, initial, options, status, model, configu
   const key = JSON.stringify([text, template_id, template, custom, model_mode, detail, prompt_version, writing, version, retry])
   const previous = useRef('')
   const ready = key === plan && !waiting
-  const selected = parts.filter(p => checked.has(p.url) && allowed(p, skip))
+  const candidates = parts.filter(p => checked.has(p.url) && allowed(p, skip))
+  const selected = candidates.filter(p => allowed(p, skip, checks[p.url]))
   const { free, paid } = estimate(selected)
   const tooMany = selected.length > 100
+  const targets = candidates.filter(p => !p.free && !p.source_cached).map(p => p.url)
+  const probeKey = ready && !tooMany && !creating && targets.length ? JSON.stringify(targets) : ''
+  const checking = probeKey ? targets.filter(url => !checks[url]).length : 0
+  const skipped = candidates.length - selected.length
+  const uncertain = new Set(targets.filter(url => checks[url]?.status === 'unknown'))
+  const unknown = uncertain.size
+  const audio = targets.filter(url => checks[url]?.status === 'audio').length
   const insufficient = status && status.call_limit != null && paid > Math.max(0, status.call_limit - status.calls)
-  const canStart = ready && status && template && note_type && selected.length && !creating && !tooMany
+  const canStart = ready && !checking && status && template && note_type && selected.length && !creating && !tooMany
     && !insufficient && (!paid || configured) && (!folder || folders.some(f => f.id === folder))
 
   useEffect(() => {
@@ -58,6 +82,21 @@ export function BatchPlanner({ account, initial, options, status, model, configu
     }).catch(err => { if (!controller.signal.aborted) setFolderError(message(err)) })
     return () => controller.abort()
   }, [account, retry])
+
+  // Template and model changes can change cache hits, but needn't redownload the same captions.
+  useEffect(() => { setChecks({}) }, [account, text, retry])
+  const unchecked = useEffectEvent((urls: string[]) => urls.filter(url => !checks[url]))
+  useEffect(() => {
+    if (!probeKey) return
+    const controller = new AbortController()
+    const pending = unchecked(JSON.parse(probeKey))
+    const timer = window.setTimeout(() => {
+      void inspectParts(account, pending, controller.signal, (url, check) => {
+        setChecks(old => ({ ...old, [url]: check }))
+      })
+    }, 250)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [account, probeKey])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -115,7 +154,8 @@ export function BatchPlanner({ account, initial, options, status, model, configu
     const target = folderOptions(folders).find(f => f.id === folder)?.path ?? '未分类'
     const generation = paid ? '由 ' + model + ' 新生成 ' + paid + ' 篇，最多扣 ' + paid + ' 次额度。长视频可能多次调用服务商。' : '本次不扣额度。'
     const warning = selected.some(p => p.existing) ? '\n已勾选有笔记的视频，将额外保存新副本。' : ''
-    if (!window.confirm('确认将 ' + selected.length + ' 篇「' + note_type + '」保存到「' + target + '」？\n免费缓存 ' + free + ' 篇。' + generation + warning)) return
+    const sources = audio || unknown ? '\n预计转写 ' + audio + ' 项，来源待确认 ' + unknown + ' 项。语音服务可能另行计费。' : ''
+    if (!window.confirm('确认将 ' + selected.length + ' 篇「' + note_type + '」保存到「' + target + '」？\n免费缓存 ' + free + ' 篇。' + generation + sources + warning)) return
     onBusy(true)
     setCreating(true)
     setProblem('')
@@ -153,17 +193,27 @@ export function BatchPlanner({ account, initial, options, status, model, configu
           <div>{(['all', 'invert', 'none'] as const).map(mode =>
             <button className="text-button" type="button" key={mode} disabled={!ready} onClick={() => choose(mode)}>{{all:'全选',invert:'反选',none:'全不选'}[mode]}</button>)}</div>
         </div>
+        {ready && !tooMany && !!targets.length && <div className="batch-line batch-inspect" role="status">
+          <span>{checking ? '已检测 ' + (targets.length - checking) + ' / ' + targets.length + ' 项' : '来源检测完成'}
+            {!!audio && ' · 预计转写 ' + audio + ' 项'}{!!unknown && ' · 待确认 ' + unknown + ' 项'}{!!skipped && ' · 已跳过 ' + skipped + ' 项'}
+          </span>
+          {!!unknown && <button type="button" className="text-button" onClick={() =>
+            setChecked(new Set([...checked].filter(url => !uncertain.has(url))))}>跳过待确认项</button>}
+        </div>}
         <div className="batch-rows" role="group" aria-label="批量选择视频和分 P">
           {parts.map(p => <label key={p.url} className="batch-row">
-            <input type="checkbox" checked={checked.has(p.url) && allowed(p, skip)} disabled={!ready || !allowed(p, skip)} onChange={event => {
+            <input type="checkbox" checked={checked.has(p.url) && allowed(p, skip, checks[p.url])} disabled={!ready || !allowed(p, skip, checks[p.url])} onChange={event => {
               const copy = new Set(checked)
               if (event.target.checked) copy.add(p.url)
               else copy.delete(p.url)
               setChecked(copy)
             }} />
-            <span title={p.title}><span className="batch-platform">{platformName(p.url)}</span>{p.title}</span>
+            <span title={p.title}><span className="batch-platform">{platformName(p.url)}</span>{p.title}
+              {ready && !(p.existing && skip) && <PartStatus part={p} active={!!probeKey && checked.has(p.url)} check={checks[p.url]} />}
+            </span>
             <time>{p.duration ? formatTime(p.duration) : '—'}</time>
-            <small data-free={p.free}>{p.duration > 7200 ? '超 2 小时' : p.existing && skip ? '已有笔记' : p.free ? '免费缓存' : '新生成'}</small>
+            <small data-free={p.free}>{p.duration > 7200 ? '超 2 小时' : p.existing && skip ? '已有笔记' : p.free ? '免费缓存' :
+              allowed(p, skip, checks[p.url]) ? '新生成' : '不可用'}</small>
           </label>)}
         </div>
       </div>}
@@ -183,7 +233,7 @@ export function BatchPlanner({ account, initial, options, status, model, configu
           : paid && !configured ? '生成新笔记需要先配置模型。' : ready ? '预计消耗 ' + paid + ' 次额度，后台逐篇处理。' : '解析后会自动合并重复视频和分 P。'}
           <a href="/?page=models" target="_blank" rel="noopener">模型设置 ↗</a></p>
       </div>
-      <button type="button" className="note-primary" disabled={!canStart} onClick={() => void start()}>{creating ? '正在加入…' : '加入生成队列'}</button>
+      <button type="button" className="note-primary" disabled={!canStart} onClick={() => void start()}>{creating ? '正在加入…' : checking ? '正在检测…' : '加入生成队列'}</button>
     </div>
     {problem && <p className="note-message note-error" role="alert">{problem}</p>}
   </div>

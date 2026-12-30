@@ -1,5 +1,9 @@
 import type { Preferences, WritingStyle } from './generationPreferences.js'
 import type { Segment } from './videoSelection.js'
+import { isInspection, isQuality, type Quality } from './sourceInspection.js'
+
+export { isQuality, type Quality }
+export type { Inspection } from './sourceInspection.js'
 
 export const taskStatusNames = {
   awaiting_integration: '已收藏',
@@ -76,6 +80,16 @@ export interface GenerateTaskInput {
   prompt_version?: 1 | 2 | 3
   writing?: WritingStyle
   cache_mode?: 'auto' | 'only' | 'refresh'
+  supplement?: {
+    media_url?: string
+    public_captions?: boolean
+    subtitle?: string
+    title: string
+    author: string
+    cover: string
+    duration: number
+  }
+  repair_ranges?: Segment[]
 }
 
 export interface TranscriptChoices {
@@ -175,15 +189,17 @@ async function request<T>(account: string, path: string, options: RequestInit, v
     throw new Error('无法连接服务。请刷新列表确认操作结果后再重试。')
   }
   if (!response.ok) {
-    if (path === '/preview' && response.status === 422) {
+    if ((path === '/preview' || path === '/inspect-subtitle') && response.status === 422) {
       const reason = await response.json().catch(() => null)
-      throw new Error(typeof reason?.detail === 'string' ? reason.detail : '无法读取视频信息。')
+      throw new Error(typeof reason?.detail === 'string' ? reason.detail :
+        path === '/inspect-subtitle' ? '请检查字幕内容和所选区间。' : '无法读取视频信息。')
     }
     if (path === '/generate' && response.status === 404) throw new Error('未找到原笔记，请检查笔记是否已删除。')
     if (response.status === 409) {
       const details = await response.json().catch(() => null)
       if (details?.detail === 'Account changed') throw new Error('其他页面已切换账号，请刷新页面确认当前账号。')
       if (details?.detail === 'Local media unavailable') throw new Error('临时文件已清理或过期，请重新导入。')
+      if (details?.detail === 'Attachment mismatch') throw new Error('文件内容与原任务不一致，请移除后重新导入。')
       if (details?.detail === 'Local media busy') throw new Error('文件正在使用，请等待当前任务完成。')
       if (details?.detail === 'Model changed') throw new Error('模型设置已在其他页面变更，请确认当前模型后重新生成。')
       if (details?.detail === 'Source unavailable') throw new Error('原文不可用或分 P 不匹配，请核对原笔记或选择重新解析。')
@@ -207,12 +223,23 @@ function dictionary(data: unknown): data is Dictionary {
 }
 
 export const tasksApi = {
+  inspect: (account: string, url: string, ranges: Segment[], signal: AbortSignal) =>
+    request(account, '/inspect', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, ranges }),
+    }, isInspection),
   tracks: (account: string, url: string, ranges: Segment[], signal: AbortSignal) =>
     request(account, '/tracks', {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, ranges }),
     }, (data): data is TranscriptChoices => {
       const d = data as TranscriptChoices
       return !!d && Array.isArray(d.tracks) && Array.isArray(d.saved) && typeof d.error === 'string'
+    }),
+  inspectSubtitle: (account: string, text: string, duration: number, ranges: Segment[], signal: AbortSignal) =>
+    request(account, '/inspect-subtitle', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, duration, ranges }),
+    }, (data): data is { sample: string; duration: number; quality: Quality } => {
+      const d = data as { sample: string; duration: number; quality: Quality }
+      return !!d && typeof d.sample === 'string' && Number.isInteger(d.duration) && d.duration > 0 && isQuality(d.quality)
     }),
   glossary: (account: string, signal?: AbortSignal) =>
     request(account, '/glossary', { method: 'GET', signal }, dictionary),
@@ -233,16 +260,18 @@ export const tasksApi = {
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
       body: JSON.stringify({ url, note_type, template_id, template, instructions, model_mode, detail, prompt_version, writing, source_mode, ranges }),
     }, isPreview),
-  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio }: GenerateTaskInput, modelVersion: number) =>
+  generate: (account: string, { url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio, supplement, repair_ranges }: GenerateTaskInput, modelVersion: number) =>
     request(account, '/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Expected-Model-Version': String(modelVersion) },
-      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio }),
+      body: JSON.stringify({ url, note_type, template_id, template, instructions, source_note_id, model_mode, detail, prompt_version, writing, cache_mode, source_mode, ranges, glossary, expected_source_version, fresh_audio, supplement, repair_ranges }),
     }, isTask),
   pause: (account: string, id: string) =>
     request(account, '/' + encodeURIComponent(id) + '/pause', { method: 'POST' }, isTask),
-  resume: (account: string, id: string) =>
-    request(account, '/' + encodeURIComponent(id) + '/resume', { method: 'POST' }, isTask),
+  resume: (account: string, id: string, attachment?: string) =>
+    request(account, '/' + encodeURIComponent(id) + '/resume', {
+      method: 'POST', ...(attachment && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ attachment }) }),
+    }, isTask),
   cancel: (account: string, id: string) =>
     request(account, `/${encodeURIComponent(id)}/cancel`, { method: 'POST' }, isTask),
   remove: (account: string, id: string) =>

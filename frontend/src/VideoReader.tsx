@@ -32,6 +32,10 @@ export default function VideoReader({ id, title, content, model, source, onGener
         <button aria-pressed={transcript} onClick={() => setTranscript(true)}>原文字幕</button>
       </div>
       {local && <span className="study-file" title={source.title}>本地文件{selection && ' · ' + selection}</span>}
+      {source.provenance?.material && <span className="study-file" title={source.title}>
+        {source.provenance.author && source.provenance.author + ' · '}
+        {source.provenance.material === 'subtitle' ? '补充字幕' : '补充音视频'}
+      </span>}
       {url && <a href={url} target="_blank" rel="noreferrer noopener" title={selection || source.title}>
         {part ? '视频片段 · ' + selection.split('、')[0] + (selection.includes('、') ? ' 等' : '') : platformName(source.url) + '原视频'} ↗</a>}
       <NoteQuality source={source} content={content} onLocate={onLocate} blocked={blocked} />

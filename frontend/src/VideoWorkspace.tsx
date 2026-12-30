@@ -5,11 +5,13 @@ import { aiApi, type AiStatus } from './aiApi'
 import { generationLink, isRunning, tasksApi, taskStatusNames, type Task, type GenerateTaskInput } from './tasksApi'
 import TaskProgress, { useResumeTask, TaskDetails } from './TaskProgress'
 import LocalMedia from './LocalMedia'
+import LinkedSubtitles, { type LinkedSubtitle } from './LinkedSubtitles'
 import { discardMedia, isDirectMedia, type UploadedMedia } from './localMediaApi'
 import { modelApi, bailianAsrModel, type ModelConfig } from './modelApi'
 import PreviewCard, { usePreview } from './VideoPreview'
 import SourcePanel from './SourcePanel'
-import { checkClips, initialChoice, glossaryError } from './videoSelection'
+import { checkClips, initialChoice, glossaryError, type Segment } from './videoSelection'
+import { formatTime } from './videoTimeline'
 import { detailNames } from './noteReview'
 import GenerationPreferencesDialog from './GenerationPreferencesDialog'
 import { defaults, layouts, preferencesApi, tableModes } from './generationPreferences'
@@ -54,6 +56,12 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const local = mode === 'file'
   const multiple = mode === 'batch'
   const [media, setMedia] = useState<UploadedMedia>()
+  const [attachFile, setAttachFile] = useState(false)
+  const [attachSubtitle, setAttachSubtitle] = useState(false)
+  const [subtitle, setSubtitle] = useState<LinkedSubtitle>()
+  const [repair, setRepair] = useState<{ ranges: Segment[]; track: string }>()
+  const [blocked, setBlocked] = useState(false)
+  const materials = useRef<HTMLDivElement>(null)
   const [direct, setDirect] = useState('')
   const pendingUpload = useRef('')
   const { resumeTask, resumeDialog } = useResumeTask(account)
@@ -101,12 +109,25 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
   const asrHost = personalAsr ? (personalAsr.base_url ? new URL(personalAsr.base_url).host : '个人百炼') : '系统百炼'
   const link = extractVideoLink(url)
   const capture = !multiple && !source ? options : initialChoice
+  const linked = !local && !multiple && !source && (attachFile || attachSubtitle)
+  const useSubtitle = linked && attachSubtitle && capture.mode !== 'asr'
+  const privatePlan = linked || !!repair
   const chosenNote = capture.mode.startsWith('note:') ? capture.mode.slice(5) : undefined
+  const publicTrack = capture.mode.startsWith('public:') ? capture.mode.slice(7) : undefined
   const clips = checkClips(capture.clips)
   const termError = glossaryError(capture.glossary)
   function changeLink(value: string) {
-    if (extractVideoLink(value) !== link) setOptions(initialChoice)
+    if (extractVideoLink(value) !== link) {
+      clearMaterials()
+      setOptions(initialChoice)
+    }
     setAddress(value)
+    setError('')
+  }
+  function resetSource() {
+    setOptions(previous => ({ ...initialChoice, clips: previous.clips, glossary: previous.glossary }))
+    setRepair(undefined)
+    setBlocked(false)
     setError('')
   }
   function changeMedia(next?: UploadedMedia) {
@@ -114,12 +135,28 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     pendingUpload.current = next?.url ?? ''
     setMedia(next)
     setDirect('')
-    setOptions(initialChoice)
-    setError('')
+    resetSource()
+    if (local) setOptions(initialChoice)
+  }
+  function clearMaterials() {
+    changeMedia()
+    setSubtitle(undefined)
+    setAttachFile(false)
+    setAttachSubtitle(false)
+  }
+  function toggleFile() {
+    changeMedia()
+    setAttachFile(!attachFile)
+  }
+  function toggleSubtitle() {
+    resetSource()
+    setSubtitle(undefined)
+    setAttachSubtitle(!attachSubtitle)
   }
   function switchMode(next: string) {
     if (mode === next) return
-    if (local) changeMedia()
+    clearMaterials()
+    setOptions(initialChoice)
     setMode(next)
     setReuse(undefined)
     setError('')
@@ -142,22 +179,25 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     detail: depth, prompt_version: version, model_mode: personal ? 'personal' : 'system',
     writing: version === 3 ? writing : undefined,
     ...(!multiple && !source && {
-      ranges: clips.ranges, source_mode: chosenNote ? 'auto' : capture.mode, glossary: capture.glossary.trim(),
+      ranges: clips.ranges, source_mode: chosenNote ? 'auto' : publicTrack ?? capture.mode, glossary: capture.glossary.trim(),
       fresh_audio: capture.fresh, expected_source_version: capture.version,
     }),
   }
   const validInput = local ? isLocalMedia(link) : supportedLink(link)
   const offerDirect = !local && !source && !validInput && isDirectMedia(link)
   const preview = usePreview(account, multiple || queueActive || !ready || !validInput ? undefined : status?.model_version,
-    chosenNote ? { ...payload, instructions: 'private' } : payload, checking)
-  const cacheable = !local && !source && !chosenNote && !payload.glossary && !capture.fresh && !!preset && !instructions.trim() && !personal
+    chosenNote || privatePlan ? { ...payload, instructions: 'private' } : payload, checking)
+  const cacheable = !privatePlan && !local && !source && !chosenNote && !payload.glossary && !capture.fresh && !!preset && !instructions.trim() && !personal
   const hit = cacheable && preview.data?.cache === 'full'
-  const duration = media?.duration ?? preview.card?.duration ?? 0
+  const knownDuration = media?.duration ?? preview.card?.duration ?? 0
+  const duration = knownDuration || subtitle?.duration || 0
+  const missingMaterial = linked && ((attachFile && !media) || (attachSubtitle && !subtitle))
   const overlong = duration > 7200 && !capture.clips.length
   const invalid = checkClips(capture.clips, duration).error || termError
   const canPay = !!configured && !exhausted
   const freeOnly = hit || (!canPay && cacheable && !!preview.error)
-  const canGenerate = ready && !!status && !statusError && !preview.pending && !offerDirect && !overlong && !invalid && (canPay || freeOnly)
+  const canGenerate = ready && !!status && !statusError && !preview.pending && !offerDirect && !overlong && !invalid
+    && !missingMaterial && (!blocked || !!source || freeOnly) && (canPay || freeOnly)
   const compact = videoTypes.slice(0, 4)
   if (preset && !compact.includes(preset)) compact[3] = preset
   const hiddenTypes = videoTypes.filter(type => !compact.includes(type))
@@ -250,21 +290,37 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
     }
     if (!preset && !custom) return setError('请选择一个可用的笔记类型。')
     if (force && !window.confirm('跳过缓存正文，使用「' + model + '」另写一篇笔记？消耗 1 次生成额度，保留已有笔记。')) return
+    if (repair) {
+      const times = repair.ranges.map(([a, b]) => formatTime(a) + ' – ' + formatTime(b)).join('、')
+      const audio = media ? '已导入文件' : '原视频'
+      if (!window.confirm('仅将' + audio + '的以下区间发送至' + asrHost + '（' + speechModel + '）补录？\n' + times
+        + '\n\n空档可能是静音。语音服务可能计费，生成笔记共计 1 次应用额度。')) return
+    } else if ((capture.fresh || linked && capture.mode === 'asr') &&
+      !window.confirm('跳过字幕，向' + asrHost + '发送' + (media ? '已导入文件' : '原视频')
+        + (clips.ranges.length ? '所选区间的音频' : '的完整音频') + '重新转写？语音服务可能计费。')) return
     setSubmitting(true)
     setError('')
     // Transfer cleanup responsibility to the task before a possible navigation.
-    if (local) pendingUpload.current = ''
-    else setAddress(link)
+    if (media) pendingUpload.current = ''
+    if (!local) setAddress(link)
     try {
+      const card = preview.card
+      const supplement = linked && (media || useSubtitle) ? {
+        media_url: media?.url, subtitle: useSubtitle ? subtitle?.text : undefined, public_captions: !!publicTrack,
+        title: (card?.title || media?.title || subtitle?.title || '').slice(0, 300),
+        duration: knownDuration, author: card?.author ?? '', cover: card?.cover ?? '',
+      } : undefined
       const created = await tasksApi.generate(account, {
-        ...payload, url: chosenNote && preview.card ? preview.card.url : generationLink(link, preview.data),
+        ...payload, url: (chosenNote || privatePlan) && card ? card.url : generationLink(link, preview.data),
+        supplement, repair_ranges: repair?.ranges, source_mode: publicTrack ?? repair?.track ?? payload.source_mode,
+        fresh_audio: linked && capture.mode === 'asr' || payload.fresh_audio,
         source_note_id: chosenNote ?? source,
         cache_mode: force ? 'refresh' : freeOnly ? 'only' : 'auto',
       }, status.model_version)
       submitted.current = created.id
-      if (media) {
-        if (chosenNote) void discardMedia(account, media.url)
-        setMedia(undefined)
+      if (media || linked || repair) {
+        if (chosenNote && media) void discardMedia(account, media.url)
+        clearMaterials()
         setOptions(initialChoice)
       }
       setTasks((items) => [created, ...items.filter((t) => t.id !== created.id)])
@@ -449,7 +505,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           {offerDirect ? <div className="reuse-transcript">
             <span>检测到音视频直链。请在导入页确认后下载，单个文件最大 256 MiB。</span>
             <button className="text-button" type="button" onClick={() => {
-              setDirect(link); changeLink(''); switchMode('file')
+              changeLink(''); switchMode('file'); setDirect(link)
             }}>前往导入 <Icon name="arrow" size={14} /></button>
           </div> : !source && <div className="video-platforms" aria-label="支持的平台">
             {publicPlatforms.map(name => <span key={name} data-selected={validInput && name === platformName(link)}>{name}</span>)}
@@ -461,11 +517,39 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           <button type="button" className="text-button" onClick={preview.retry}>重试</button></div>}
         {preview.card && <PreviewCard key={preview.card.url} data={preview.card} onOpen={onOpen} onRetry={preview.retry}
           onSelect={changeLink} />}
-        {!source && validInput && (media || preview.card || preview.error || options !== initialChoice) && <SourcePanel
-          key={'source:' + link} account={account} url={preview.card?.url ?? link} duration={duration} choice={capture}
+        {!source && validInput && !local && !active && <div className="link-materials" ref={materials}>
+          <div className="material-actions">
+            <span>为此链接补充素材</span>
+            <button type="button" aria-pressed={attachFile} onClick={toggleFile}>
+              <Icon name={attachFile ? 'check' : 'upload'} size={15} />{attachFile ? '取消音视频' : '上传音视频'}</button>
+            <button type="button" aria-pressed={attachSubtitle} onClick={toggleSubtitle}>
+              <Icon name={attachSubtitle ? 'check' : 'upload'} size={15} />{attachSubtitle ? '取消字幕' : '上传字幕'}</button>
+          </div>
+          {linked && <div className="material-content">
+            <p>保留视频链接和笔记设置。请使用你有权处理、时间与原视频一致的文件。补充素材仅用于当前账号，不共享缓存。</p>
+            {attachFile && <LocalMedia key={link} account={account} disabled={busy} media={media} onChange={changeMedia} />}
+            {media && !!preview.card?.duration && Math.abs(media.duration - preview.card.duration) > 5 &&
+              <p className="material-warning">文件与原视频相差 {formatTime(Math.abs(media.duration - preview.card.duration))}，将按文件时长处理，请核对分 P 和字幕时间。</p>}
+            {attachSubtitle && <LinkedSubtitles key={account + link} account={account} disabled={busy}
+              ranges={clips.ranges} duration={knownDuration}
+              onChange={file => { resetSource(); setSubtitle(file) }} />}
+            {attachSubtitle && attachFile && <p>优先采用上传字幕，需要补录时只使用已导入文件的音轨。</p>}
+          </div>}
+        </div>}
+        {!source && validInput && !active && (!attachFile || !!media || attachSubtitle)
+          && (linked || media || preview.card || preview.error || options !== initialChoice) && <SourcePanel
+          key={'source:' + link + ':' + (media?.url ?? '') + ':' + attachSubtitle} account={account} url={preview.card?.url ?? link} duration={duration} choice={capture}
           cached={cacheable && !!preview.data && preview.data.cache !== 'none'} update={next => { setOptions(next); setError('') }}
+          cacheKind={preview.data?.cache} modelName={model} onBlocked={setBlocked}
+          speechReady={!!personalAsr || !!settings?.system_configured}
+          repair={repair?.ranges} onRepair={(ranges, track) => setRepair(ranges.length ? { ranges, track } : undefined)}
+          subtitle={attachSubtitle ? { sample: subtitle?.sample ?? '', quality: subtitle?.quality ?? null,
+            audio: attachFile ? !!media?.has_audio : true } : undefined}
           media={media} createCourse={local ? undefined : () => onCourse(preview.card?.url ?? link)}
-          importMedia={local ? undefined : () => { setDirect(''); switchMode('file') }} />}
+          importMedia={local || linked ? undefined : () => {
+            toggleFile()
+            materials.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          }} />}
         {overlong && <p className="auth-error">时长超过 2 小时，请指定时间区间，每次最多整理 2 小时。</p>}
         {termError && <p className="auth-error">术语词典需要修改。{termError}</p>}
         {source && <div className="reuse-transcript">
@@ -473,10 +557,11 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           <button type="button" className="text-button" onClick={() => { setReuse(undefined); setError('') }}>{local ? '重新导入文件' : '改为重新解析'}</button>
         </div>}
         {fields}
-        {(!local || media?.has_audio) && !source && !chosenNote && ['asr', 'auto'].includes(capture.mode) && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
-          {capture.mode === 'auto' && (local ? media?.has_subtitles && '优先使用内置字幕。' : '优先使用公开字幕。')}{!personalAsr && !settings.system_configured
+        {!!repair && <p className="asr-method">仅补录所选 {repair.ranges.length} 段，使用{asrHost}（{speechModel}），可能产生转写费用。</p>}
+        {!repair && !useSubtitle && (!media || media.has_audio) && !blocked && !source && !chosenNote && ['asr', 'auto'].includes(capture.mode) && !hit && preview.data?.cache !== 'source' && settings && <p className="asr-method">
+          {capture.mode === 'auto' && (media ? media.has_subtitles && '优先使用内置字幕。' : '优先使用公开字幕。')}{!personalAsr && !settings.system_configured
             ? '使用语音转写前请在模型设置中配置服务。'
-            : <>{capture.mode === 'auto' && (!local || media?.has_subtitles) && '无字幕时'}由{asrHost}（{speechModel}）转写{capture.clips.length ? '所选区间的音频' : '音频'}。</>}
+            : <>{capture.mode === 'auto' && (!media || media.has_subtitles) && '无字幕时'}由{asrHost}（{speechModel}）转写{capture.clips.length ? '所选区间的音频' : '音频'}。</>}
         </p>}
       </fieldset>
 
@@ -490,7 +575,9 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
         </div>}
         <div className="video-submit">
           <div>
-            {preview.pending ? <p role="status">{local ? '正在检查文件…' : '正在检查当前方案的缓存…'}</p>
+            {missingMaterial ? <p role="status">请选择并检查补充素材，或在上方取消补充。</p>
+              : blocked && !freeOnly ? <p role="status">请先确认上方的原文来源。</p>
+              : preview.pending ? <p role="status">{local ? '正在检查文件…' : '正在检查当前方案的缓存…'}</p>
               : hit ? <p className="cached-copy">已找到系统缓存 · {preview.data?.cache_model}。免费获取独立副本。</p>
               : <p>{!url && '单次最多整理 2 小时。'}{(chosenNote || source || preview.data?.cache === 'source') && '已有原文，无需转写。'}
                 {freeOnly ? '仅尝试读取缓存，不扣额度。' : '新生成计 1 次额度，长内容可能多次调用模型。'}</p>}
@@ -501,7 +588,7 @@ export default function VideoWorkspace({ account, isAdmin, initialUrl, initialTy
           {hit && <button type="button" className="note-secondary force-generate" disabled={submitting || !canPay}
             onClick={() => void generate(true)}>重新生成 · 1 次</button>}
           <button className="note-primary" type="submit" disabled={submitting || !canGenerate || !url.trim() || (!preset && !custom)}>
-            <Icon name="spark" size={19} />{submitting ? '正在提交…' : hit ? '免费使用缓存' : freeOnly ? '查找缓存' : '生成笔记'}
+            <Icon name="spark" size={19} />{submitting ? '正在提交…' : hit ? '免费使用缓存' : freeOnly ? '查找缓存' : repair ? '补录并生成笔记' : '生成笔记'}
           </button>
         </div>
       </>}

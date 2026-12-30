@@ -54,6 +54,8 @@ export function videoUrl(source?: string, seconds?: number) {
     return seconds === undefined ? source : source + '&t=' + Math.floor(seconds) + 's'
   }
   if (seconds === undefined && /^https:\/\/www\.(?:douyin\.com\/video\/\d{1,20}|xiaohongshu\.com\/explore\/[a-f0-9]{24}|ixigua\.com\/\d{1,20}\/)$/.test(source)) return source
+  // A private upload can refer to a share link that the platform would not expand.
+  if (seconds === undefined && /^https:\/\/(?:b23\.tv\/[a-zA-Z0-9]{1,32}(?:\?p=[1-9]\d{0,5})?|v\.douyin\.com\/[\w-]{1,64}\/|xhslink\.com\/(?:a\/)?[\w-]{1,64})$/.test(source)) return source
 }
 
 export function playbackLinks(markdown: string, savedUrl?: string) {
