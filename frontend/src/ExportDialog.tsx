@@ -1,18 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { strToU8 } from 'fflate'
-import { annotationsApi } from './annotationsApi'
-import { notesApi, type Note, type NoteInput } from './notesApi'
+import type { Note, NoteInput } from './notesApi'
 import { organizationApi, type Selected } from './organizationApi'
-import { bundle, embeddedSource, filename, htmlDocument, htmlPage, markdown, prepareDocument,
-  type ExportNote, type ExportOptions } from './exportDocument'
-import { wordDocument } from './exportWord'
+import { embeddedSource, filename, type ExportOptions } from './exportDocument'
+import { customExportLimit, exportRoute, type ExportJob, type ExportUpdate } from './exportJob'
 import './export.css'
 
 const formats = {
-  md: { label: 'Markdown', badge: 'MD', hint: '保留原始排版标记，方便迁移和编辑。', mime: 'text/markdown;charset=utf-8' },
-  docx: { label: 'Word', badge: 'DOC', hint: '生成可编辑的 .docx 文档，保留标题、表格和代码块。', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
-  html: { label: 'HTML', badge: '</>', hint: '导出独立网页，双击即可在浏览器中离线阅读。', mime: 'text/html;charset=utf-8' },
-  pdf: { label: 'PDF', badge: 'PDF', hint: '预览后，在系统打印窗口选择「另存为 PDF」。', mime: 'application/pdf' },
+  md: { label: 'Markdown', badge: 'MD', hint: '保留原始排版标记，方便迁移和编辑。' },
+  docx: { label: 'Word', badge: 'DOC', hint: '生成可编辑的 .docx 文档，保留标题、表格和代码块。' },
+  html: { label: 'HTML', badge: '</>', hint: '导出独立网页，双击即可在浏览器中离线阅读。' },
+  pdf: { label: 'PDF', badge: 'PDF', hint: '预览后，在系统打印窗口选择「另存为 PDF」。' },
 }
 type Format = keyof typeof formats
 type Entry = Note | NoteInput
@@ -33,17 +30,23 @@ function download(name: string, blob: Blob) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 30_000)
 }
 
-async function enrich(account: string, note: Entry, options: ExportOptions, signal: AbortSignal) {
-  const result: ExportNote = { title: note.title, content: note.content }
-  if ('id' in note) {
-    if (options.transcript || (options.source && !embeddedSource(note.content))) {
-      const source = await notesApi.source(account, note.id, signal)
-      if (options.source) result.url = source?.url
-      if (options.transcript) result.transcript = source?.transcript
-    }
-    if (options.annotations) result.annotations = await annotationsApi.read(account, note.id, signal)
+async function render(job: ExportJob, signal: AbortSignal, setProgress: (text: string) => void) {
+  const worker = new Worker(new URL('./exportWorker.ts', import.meta.url), { type: 'module' })
+  try {
+    return await new Promise<Blob>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      worker.onerror = worker.onmessageerror = () => reject(new Error('无法运行导出任务，请刷新页面后重试。'))
+      worker.onmessage = ({ data }: MessageEvent<ExportUpdate>) => {
+        if ('progress' in data) setProgress(data.progress)
+        else if ('error' in data) reject(new Error(data.error))
+        else resolve(data.file)
+      }
+      worker.postMessage(job)
+    })
+  } finally {
+    // Cancellation also interrupts synchronous compression inside the worker.
+    worker.terminate()
   }
-  return result
 }
 
 export default function ExportDialog({ account, notes, batch, selected, onClose }: Props) {
@@ -57,10 +60,10 @@ export default function ExportDialog({ account, notes, batch, selected, onClose 
   const [progress, setProgress] = useState('')
   const saved = notes.some(note => 'id' in note)
   const linked = notes.some(note => !!embeddedSource(note.content))
-  const [options, setOptions] = useState<ExportOptions>({
-    cover: false, toc: false, source: linked, annotations: false, transcript: false,
-  })
-  const zip = batch || notes.length > 1
+  const defaults = { cover: false, toc: false, source: linked, annotations: false, transcript: false }
+  const [options, setOptions] = useState<ExportOptions>(defaults)
+  const zip = !!batch || notes.length > 1
+  const route = exportRoute(notes.length, format, options, linked, zip && !!selected)
   const paper = format === 'pdf'
   const archive = '灵感笔记-' + notes.length + '篇.zip'
   const title = zip ? '已选 ' + notes.length + ' 篇笔记' : notes[0]?.title.trim() || '未命名笔记'
@@ -77,50 +80,22 @@ export default function ExportDialog({ account, notes, batch, selected, onClose 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
 
   async function submit() {
-    if (!notes.length || request.current) return
+    if (!notes.length || request.current || route === 'limit') return
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
-    setProgress('准备导出…')
+    setProgress(route === 'server' ? '正在打包原始 Markdown…' : '准备导出…')
     setError('')
     try {
-      // Keep the original server-side, revision-checked ZIP for unmodified Markdown.
-      if (zip && selected && format === 'md' && !options.cover && !options.toc &&
-          options.source === linked && !options.annotations && !options.transcript) {
-        const blob = await organizationApi.export(account, selected)
-        signal.throwIfAborted()
-        download(archive, blob)
-        onClose()
-        return
-      }
-      const files = []
-      const pages: ReturnType<typeof htmlPage>[] = []
-      for (const note of notes) {
-        if (zip) {
-          setProgress('正在整理 ' + (files.length + pages.length + 1) + ' / ' + notes.length)
-          await new Promise(resolve => setTimeout(resolve, 0))
-          signal.throwIfAborted()
-        }
-        const input = await enrich(account, note, options, signal)
-        signal.throwIfAborted()
-        if (format === 'pdf') {
-          // Keep rendered pages only, so the previous Markdown tree can be collected.
-          pages.push(htmlPage(prepareDocument(input, options), pages.length))
-        } else {
-          const data = format === 'md' ? markdown(input, options) : format === 'docx'
-            ? wordDocument(prepareDocument(input, options))
-            : strToU8(htmlDocument([htmlPage(prepareDocument(input, options))]))
-          files.push({ name: filename(note.title) + '.' + format, data })
-        }
-      }
+      const blob = route === 'server' && selected
+        ? await organizationApi.export(account, selected, signal)
+        : await render({ account, notes, options, format, batch: zip }, signal, setProgress)
+      signal.throwIfAborted()
       if (paper) {
         setReady(false)
-        setPreview(URL.createObjectURL(new Blob([htmlDocument(pages)], { type: formats.html.mime })))
+        setPreview(URL.createObjectURL(blob))
       } else {
-        const bytes = zip ? bundle(files) : files[0].data
-        download(zip ? archive : files[0].name, new Blob([bytes.slice().buffer], {
-          type: zip ? 'application/zip' : formats[format].mime,
-        }))
+        download(zip ? archive : filename(title) + '.' + format, blob)
         onClose()
       }
     } catch (err) {
@@ -183,6 +158,12 @@ export default function ExportDialog({ account, notes, batch, selected, onClose 
       <p className="export-help">{options.annotations ? '批注将连同摘录一起附在文末。' : ''}
         {options.transcript || options.annotations ? '仅附加已保存的内容，缺少的项目会跳过。' : '正文始终保留，原文和批注需手动勾选。'}</p>
     </fieldset>}
+    {route === 'limit' && <p className="note-message note-error" role="alert">
+      自定义导出每批最多 {customExportLimit} 篇，当前已选 {notes.length} 篇。请分批导出。
+      {selected && <button type="button" className="text-button" onClick={() => {
+        setFormat('md'); setOptions(defaults); setError('')
+      }}>改用原始 Markdown（最多 500 篇）</button>}
+    </p>}
     {error && <p className="note-message note-error" role="alert">{error}</p>}
     <footer>
       <small role="status">{progress || (paper ? zip ? '合并为一份 PDF' : 'A4 · 含页码'
@@ -192,7 +173,7 @@ export default function ExportDialog({ account, notes, batch, selected, onClose 
         <button type="button" className="note-primary" disabled={!ready} onClick={print}>打印 / 保存 PDF</button>
       </> : <>
         <button type="button" className="note-secondary" onClick={onClose}>取消</button>
-        <button type="button" className="note-primary" disabled={!!progress || !notes.length}
+        <button type="button" className="note-primary" disabled={!!progress || !notes.length || route === 'limit'}
           onClick={() => void submit()}>{progress ? '导出中…' : caption}</button>
       </>}
     </footer>
