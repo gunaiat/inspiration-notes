@@ -9,16 +9,20 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "tsc src/transcript.ts src/noteTemplates.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts src/videoTypes.ts src/videoLink.ts src/localMediaApi.ts src/tasksApi.ts src/modelApi.ts src/library.ts src/videoTimeline.ts src/chatApi.ts src/noteReview.ts src/batchApi.ts src/organizationApi.ts src/knowledgeApi.ts src/noteDiagnostics.ts src/versionDiff.ts src/noteSections.ts src/aiEditApi.ts src/courseApi.ts src/videoSelection.ts src/studyApi.ts src/annotationsApi.ts src/practiceApi.ts src/flashcardsApi.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
+    "test": "tsc src/transcript.ts src/noteTemplates.ts src/aiApi.ts src/aiDraft.ts src/authApi.ts src/adminApi.ts src/videoTypes.ts src/videoLink.ts src/localMediaApi.ts src/tasksApi.ts src/modelApi.ts src/library.ts src/videoTimeline.ts src/chatApi.ts src/noteReview.ts src/batchApi.ts src/organizationApi.ts src/knowledgeApi.ts src/noteDiagnostics.ts src/versionDiff.ts src/noteSections.ts src/aiEditApi.ts src/courseApi.ts src/videoSelection.ts src/studyApi.ts src/annotationsApi.ts src/practiceApi.ts src/flashcardsApi.ts src/noteAnalysisApi.ts src/aiReview.ts src/mindMapData.ts src/exportDocument.ts src/exportWord.ts src/exportJob.ts --strict --skipLibCheck --target ES2022 --module NodeNext --outDir build/tests && node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "fflate": "^0.8.2",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5"
   },
   "devDependencies": {
+    "@types/mdast": "^4.0.4",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
     "@vitejs/plugin-react": "5.1.0",

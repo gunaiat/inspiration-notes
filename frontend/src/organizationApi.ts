@@ -114,5 +114,6 @@ export const organizationApi = {
   change: (account: string, notes: Selected[], changes: Changes) =>
     request<void>(account, '/notes', 'PATCH', { notes, ...changes }),
   remove: (account: string, notes: Selected[]) => request<void>(account, '/delete', 'POST', { notes }),
-  export: (account: string, notes: Selected[]) => request<Blob>(account, '/export', 'POST', { notes }),
+  export: (account: string, notes: Selected[], signal?: AbortSignal) =>
+    request<Blob>(account, '/export', 'POST', { notes }, signal),
 }

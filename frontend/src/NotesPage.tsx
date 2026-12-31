@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notesApi, type Note, type NoteInput } from './notesApi'
 import { isRunning, taskMetrics, tasksApi, taskStatusNames, type Task } from './tasksApi'
 import { useResumeTask, TaskDetails } from './TaskProgress'
@@ -15,6 +15,7 @@ import NoteTitle from './NoteTitle'
 import './library.css'
 import './organization.css'
 
+const ExportDialog = lazy(() => import('./ExportDialog'))
 const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请稍后重试。'
 
 interface NotesPageProps {
@@ -56,6 +57,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   const [expanded, setExpanded] = useState<string[]>([])
   const [compareId, setCompareId] = useState<string>()
   const [dialog, setDialog] = useState<LibraryDialog>()
+  const [exporting, setExporting] = useState<{ notes: Note[]; selected: Selected[] }>()
   const entries = useMemo(() => buildLibrary(notes, tasks, org.items), [notes, tasks, org.items])
   const visible = useMemo(() => filterLibrary(entries, filter, query, criteria, org.folders), [entries, filter, query, criteria, org.folders])
   const groups = useMemo(() => groupVersions(visible, !batch && filter !== 'tasks'), [visible, batch, filter])
@@ -147,9 +149,9 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
 
   useEffect(() => {
     if (opened) return
-    onBlockChange(false, busy)
+    onBlockChange(false, busy || !!exporting)
     return () => onBlockChange(false, false)
-  }, [busy, opened, onBlockChange])
+  }, [busy, opened, onBlockChange, exporting])
 
   function refresh() {
     setChecked([])
@@ -284,18 +286,18 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     }, '已永久删除 ' + selected.length + ' 篇笔记。').catch(err => setError(message(err)))
   }
 
-  async function exportSelected() {
-    setBusy(true)
-    setError('')
-    try {
-      const archive = await organizationApi.export(accountEmail, selected)
-      const link = document.createElement('a')
-      link.href = URL.createObjectURL(archive)
-      link.download = '灵感笔记-' + selected.length + '篇.zip'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    } catch (err) { setError(message(err)) }
-    finally { setBusy(false) }
+  function exportSelected() {
+    const byId = new Map(notes.map(note => [note.id, note]))
+    const snapshot: Note[] = []
+    for (const item of selected) {
+      const note = byId.get(item.id)
+      if (!note || note.updated_at !== item.expected_updated_at) {
+        setError('所选笔记已更新，请重新勾选后导出。')
+        return
+      }
+      snapshot.push(note)
+    }
+    setExporting({ notes: snapshot, selected })
   }
 
   async function regenerate(task: Task) {
@@ -320,7 +322,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     }}
     onDeleted={onDeleted} />
 
-  const disabled = busy || loading
+  const disabled = busy || loading || !!exporting
   const locked = disabled || !!loadError
   const limit = Math.min(500, selectable.length)
   function mark(row: Entry, action: 'favorite' | 'pinned') {
@@ -328,6 +330,9 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   }
   return <>
     {resumeDialog}
+    {exporting && <Suspense fallback={<p role="status">正在打开导出选项…</p>}>
+      <ExportDialog account={accountEmail} {...exporting} batch onClose={() => setExporting(undefined)} />
+    </Suspense>}
     <div className="heading-row library-heading">
       <div>
         <p className="eyebrow">YOUR LIBRARY <span>✳</span></p>
@@ -392,7 +397,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
           {selectable.length > 500 ? '选前 500 篇' : '全选'} · 已选 {selected.length} 篇</label>
         <button className="note-secondary" disabled={locked || !selected.length} onClick={() => setDialog({ kind: 'move', selected })}>移动到</button>
         <button className="note-secondary" disabled={locked || !selected.length} onClick={() => setDialog({ kind: 'tags', selected })}>修改标签</button>
-        <button className="note-secondary" disabled={locked || !selected.length} onClick={exportSelected}>导出 Markdown</button>
+        <button className="note-secondary" disabled={locked || !selected.length} onClick={exportSelected}>批量导出</button>
         <button className="note-delete" disabled={locked || !selected.length} onClick={deleteSelected}>永久删除</button>
         <button className="note-secondary" disabled={locked || !selected.length || selected.length > 100}
           onClick={() => onStudy('practice', selected.map(item => item.id))}>智能练习</button>

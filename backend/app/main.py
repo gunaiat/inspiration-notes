@@ -12,6 +12,7 @@ from app.flashcards import router as flashcards_router
 from app.knowledge import router as knowledge_router
 from app.linked_subtitles import router as linked_subtitles_router
 from app.local_media import router as local_media_router
+from app.note_analysis import router as analysis_router
 from app.note_chat import router as chat_router
 from app.note_edit import router as edit_router
 from app.note_sources import router as sources_router
@@ -36,6 +37,7 @@ app.include_router(local_media_router)
 app.include_router(preferences_router)
 app.include_router(batches_router)
 app.include_router(preview_router)
+app.include_router(analysis_router)
 app.include_router(chat_router)
 app.include_router(edit_router)
 app.include_router(versions_router)
