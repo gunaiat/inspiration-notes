@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import ModelSettings from './ModelSettings'
 import NotesPage from './NotesPage'
@@ -12,19 +12,22 @@ import LoginPage, { AdminAccessDenied } from './LoginPage'
 import AdminPage from './AdminPage'
 import { ApiError, authApi } from './authApi'
 import type { Session } from './authApi'
+import type { StudyTab } from './StudyCenter'
 
 const KnowledgePage = lazy(() => import('./KnowledgePage'))
 const CoursesPage = lazy(() => import('./CoursesPage').then(module => ({ default: module.CoursesPage })))
 const LessonReader = lazy(() => import('./LessonReader'))
+const StudyCenter = lazy(() => import('./StudyCenter'))
 
-type Page = 'overview' | 'notes' | 'courses' | 'knowledge' | 'templates' | 'models'
-type IconName = 'spark' | 'grid' | 'note' | 'course' | 'knowledge' | 'template' | 'sliders'
+type Page = 'overview' | 'notes' | 'courses' | 'knowledge' | 'study' | 'templates' | 'models'
+type IconName = 'spark' | 'grid' | 'note' | 'course' | 'knowledge' | 'study' | 'template' | 'sliders'
 
 const navigation: { id: Page; label: string; icon: IconName }[] = [
   { id: 'overview', label: '工作台', icon: 'grid' },
   { id: 'notes', label: '我的笔记', icon: 'note' },
   { id: 'courses', label: '我的课程', icon: 'course' },
   { id: 'knowledge', label: '知识库', icon: 'knowledge' },
+  { id: 'study', label: '学习中心', icon: 'study' },
   { id: 'templates', label: '笔记模板', icon: 'template' },
   { id: 'models', label: '模型设置', icon: 'sliders' },
 ]
@@ -36,6 +39,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     note: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
     course: <path d="m2 9 10-5 10 5-10 5L2 9Zm4 2v6q6 5 12 0v-6m4-2v7" />,
     knowledge: <><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1Zm9 1v14M6 9l3 .6M6 13l3 .6m6-4 3-.6m-3 4.6 3-.6"/></>,
+    study: <><rect x="3" y="6" width="15" height="15" rx="3" /><path d="M7 13.5 9.5 16l4.5-5M8 3h10a3 3 0 0 1 3 3v10" /></>,
     sliders: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
     template: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M12.5 8H17M12.5 12H17" /></>,
   }
@@ -54,24 +58,48 @@ interface View {
   courseId?: string
   lessonId?: string
   batchUrls?: string[]
+  studyTab?: StudyTab
+  studyNotes?: string[]
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId, courseId, lessonId, batchUrls }, setView] = useState<View>(() => {
-    const requested = new URLSearchParams(window.location.search).get('page')
-    return { page: navigation.find(item => item.id === requested)?.id ?? 'overview' }
+  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId, courseId, lessonId, batchUrls, studyTab, studyNotes }, setView] = useState<View>(() => {
+    const params = new URLSearchParams(window.location.search)
+    const tab = params.get('tab')
+    return { page: navigation.find(item => item.id === params.get('page'))?.id ?? 'overview',
+      studyTab: tab === 'practice' || tab === 'mistakes' || tab === 'cards' ? tab : 'excerpts' }
   })
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
   const reading = !!opened || (page === 'courses' && !!noteId)
   const setOpened = useCallback((note?: Note | NoteInput) => {
-    setView((view) => view.page === 'notes' || view.page === 'knowledge' ? { ...view, opened: note, noteId: undefined } : view)
+    setView((view) => view.page === 'notes' || view.page === 'knowledge' || view.page === 'study'
+      ? { ...view, opened: note, noteId: undefined } : view)
   }, [])
+  const studyNote = (tab: 'practice' | 'cards', id: string) => setView({ page: 'study', studyTab: tab, studyNotes: [id] })
   const startVideo = (url: string, type?: string, source?: string) =>
     setView({ page: 'overview', videoUrl: url, templateId: type, sourceNoteId: source })
   const [importSource, setImportSource] = useState<{ url?: string } | null>(null)
   const [noteBlock, setNoteBlock] = useState({ dirty: false, busy: false })
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const menu = nav.current
+    if (!menu) return
+    // Keep the active destination visible in the narrow, horizontally scrolling menu.
+    const reveal = () => {
+      const active = menu.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!active || menu.scrollWidth <= menu.clientWidth) return
+      const item = active.getBoundingClientRect()
+      const bounds = menu.getBoundingClientRect()
+      if (item.right > bounds.right) menu.scrollLeft += item.right - bounds.right
+      else if (item.left < bounds.left) menu.scrollLeft -= bounds.left - item.left
+    }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(menu)
+    return () => observer.disconnect()
+  }, [page])
   const onBlockChange = useCallback((dirty: boolean, busy: boolean) => setNoteBlock({ dirty, busy }), [])
   const openDraft = (draft: NoteInput) => {
     setImportSource(null)
@@ -99,7 +127,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
     <aside className="sidebar" inert={loggingOut}>
       <div className="brand"><div className="brand-mark"><Icon name="spark" size={21} /></div><div><strong>灵感笔记</strong><span>INSPIRATION NOTES</span></div></div>
       <p className="nav-label">WORKSPACE <span>工作空间</span></p>
-      <nav className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
+      <nav ref={nav} className="navigation" aria-label="主导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? 'nav-item active' : 'nav-item'} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} />{item.label}{page === item.id && <span className="active-dot" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><span>✳</span><p>为每个稍纵即逝的<br />想法，留一个位置。</p><small>CAPTURE THE MOMENT</small></div><div className="sidebar-footer"><span className="status-dot" /> 灵感笔记 <span>·</span> 本机存储</div></div>
     </aside>
     <main className="main">
@@ -120,25 +148,34 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
           onTemplates={(url, source) => setView({ page: 'templates', videoUrl: url, sourceNoteId: source })} />}
         {page === 'notes' && <NotesPage onBlockChange={onBlockChange} accountEmail={session.email}
           onAsk={next => setView({ page: 'knowledge', scope: next })}
+          onStudy={(tab, studyNotes) => setView({ page: 'study', studyTab: tab, studyNotes })}
           opened={opened} setOpened={setOpened} initialNoteId={noteId} history={history} onGenerate={startVideo} />}
         {page === 'courses' && <Suspense fallback={<p role="status">正在打开课程…</p>}>
           {noteId && courseId ? <LessonReader key={lessonId ?? noteId} account={session.email}
             courseId={courseId} lessonId={lessonId} noteId={noteId} blocked={noteBlock.busy}
-            onBlockChange={onBlockChange} onGenerate={startVideo} onBack={() => setView({ page, courseId })}
+            onBlockChange={onBlockChange} onGenerate={startVideo} onStudy={studyNote} onBack={() => setView({ page, courseId })}
             onJump={next => {
               if (next.note_id && !noteBlock.busy && (!noteBlock.dirty || window.confirm('当前笔记有未保存的修改，确定放弃并切换课时吗？')))
                 setView({ page, courseId, noteId: next.note_id, lessonId: next.id })
             }} /> : <CoursesPage account={session.email} initialCourseId={courseId} initialUrl={videoUrl}
             onBlockChange={onBlockChange} onOpen={(noteId, courseId, lessonId) => setView({ page, courseId, noteId, lessonId })}
             onGenerate={(batchUrls, courseId) => setView({ page: 'overview', courseId, batchUrls })}
+            onStudy={(tab, id) => setView({ page: 'study', studyTab: tab, courseId: id })}
             onAsk={noteIds => setView({ page: 'knowledge', scope: { noteIds } })} />}
         </Suspense>}
         {page === 'knowledge' && <Suspense fallback={<p role="status">正在打开知识库…</p>}>
           <KnowledgePage account={session.email} initialScope={scope} hidden={!!opened}
             onBlockChange={onBlockChange} onOpen={setOpened} onLibrary={() => navigate('notes')} />
           {opened && <NoteWorkspace accountEmail={session.email} initial={opened} backLabel="知识库"
+            onStudy={studyNote}
             onBlockChange={onBlockChange} onClose={() => setOpened()} onDeleted={() => setOpened()}
             onSaved={setOpened} onGenerate={startVideo} />}
+        </Suspense>}
+        {page === 'study' && <Suspense fallback={<p role="status">正在打开学习中心…</p>}>
+          <StudyCenter account={session.email} tab={studyTab ?? 'excerpts'} opened={opened}
+            initialNoteIds={studyNotes} initialCourseId={courseId} onOpen={setOpened}
+            onChange={tab => setView({ page: 'study', studyTab: tab, studyNotes, courseId })}
+            onBlockChange={onBlockChange} onGenerate={startVideo} />
         </Suspense>}
         {page === 'models' && <ModelSettings accountEmail={session.email} isAdmin={session.is_admin} onBlockChange={onBlockChange} />}
         {page === 'templates' && <TemplatesPage accountEmail={session.email} onUse={openDraft} onGenerate={(id) => startVideo(videoUrl ?? '', id, sourceNoteId)} />}

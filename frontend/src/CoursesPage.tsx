@@ -13,6 +13,7 @@ interface Props {
   onOpen: (noteId: string, courseId: string, lessonId?: string) => void
   onGenerate: (urls: string[], courseId: string) => void
   onAsk: (ids: string[]) => void
+  onStudy: (tab: 'practice' | 'cards', courseId: string) => void
 }
 
 type Modal = 'link' | 'notes' | 'edit' | 'add' | 'summary' | 'generate' | 'ask'
@@ -140,7 +141,7 @@ function Lessons({ course, open, complete, show, generate }: {
   </section>
 }
 
-export function CoursesPage({ account, initialCourseId, initialUrl, onBlockChange, onOpen, onGenerate, onAsk }: Props) {
+export function CoursesPage({ account, initialCourseId, initialUrl, onBlockChange, onOpen, onGenerate, onAsk, onStudy }: Props) {
   const [list, setList] = useState<Course[]>()
   const [selected, setSelected] = useState(initialCourseId)
   const [dialog, setDialog] = useState<Modal | undefined>(initialUrl ? 'link' : undefined)
@@ -244,6 +245,8 @@ export function CoursesPage({ account, initialCourseId, initialUrl, onBlockChang
           <div className="course-row course-actions">
             <button className="note-secondary" disabled={!stats.available.length} onClick={() => setDialog('summary')}><Icon name="star" />AI 课程总结</button>
             <button className="note-secondary" disabled={!stats.available.length} onClick={() => stats.noteIds.length > 100 ? setDialog('ask') : onAsk(stats.noteIds)}><Icon name="chat" />课程问答</button>
+            <button className="note-secondary" disabled={!stats.available.length} onClick={() => onStudy('practice', course.id)}>智能练习</button>
+            <button className="note-secondary" disabled={!stats.available.length} onClick={() => onStudy('cards', course.id)}>生成卡片</button>
             <button className="note-secondary" disabled={!stats.available.length} onClick={() => run('正在合并导出…', () => exportCourse(course))}><Icon name="save" />导出 Markdown</button>
             {course.url && <button className="text-button" onClick={() => run('正在检查公开目录…', async () => {
               const next = await courseApi.sync(account, course.id)

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ChatInput } from './chatApi'
 import { findSelection } from './noteSections'
+import { captureSelection } from './AnnotationTools'
+import type { Anchor } from './annotationsApi'
 
 const actions = {
   解释: '用通俗的话解释这段文字，结合上下文举一个例子。',
@@ -15,12 +17,14 @@ interface Quote {
   editable: boolean
   left: number
   top: number
+  bodyRange?: Range
 }
 
-export default function QuoteActions({ onSelect, content, onEdit }: {
+export default function QuoteActions({ onSelect, content, onEdit, onAnnotate }: {
   onSelect: (input: ChatInput) => void
   content: string
   onEdit: (range: { start: number; end: number }) => void
+  onAnnotate: (anchor: Anchor, text: string) => void
 }) {
   const [quote, setQuote] = useState<Quote>()
   useEffect(() => {
@@ -43,10 +47,11 @@ export default function QuoteActions({ onSelect, content, onEdit }: {
       if (!selection) return hide()
       const rect = range.getBoundingClientRect()
       const top = rect.top >= 58 ? rect.top - 52 : Math.min(rect.bottom + 8, window.innerHeight - 52)
-      const margin = Math.min(160, window.innerWidth / 2)
+      const margin = Math.min(195, window.innerWidth / 2)
       const left = Math.max(margin, Math.min(rect.left + rect.width / 2, window.innerWidth - margin))
       const editable = !!element.closest('.note-reader') && !element.closest('.note-heading, a')
-      setQuote({ selection, editable, left, top })
+      const bodyRange = element.closest('.annotation-body') && selection.length <= 4000 ? range.cloneRange() : undefined
+      setQuote({ selection, editable, left, top, bodyRange })
     }
     document.addEventListener('selectionchange', track)
     window.addEventListener('resize', hide)
@@ -74,6 +79,12 @@ export default function QuoteActions({ onSelect, content, onEdit }: {
   const range = quote.editable && findSelection(content, quote.selection)
   return createPortal(<div role="group" aria-label="选中文字操作" className="quote-actions"
     style={{ top: quote.top, left: quote.left }} onMouseDown={event => event.preventDefault()}>
+    {quote.bodyRange && <button type="button" onClick={() => {
+      const captured = captureSelection(quote.bodyRange!)
+      document.getSelection()?.removeAllRanges()
+      setQuote(undefined)
+      if (captured) onAnnotate(captured.anchor, captured.text)
+    }}>划线批注</button>}
     {range && <button onClick={() => {
       document.getSelection()?.removeAllRanges()
       setQuote(undefined)

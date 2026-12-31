@@ -26,11 +26,12 @@ interface NotesPageProps {
   history?: boolean
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
   onAsk: (scope: { folderId?: string; noteIds?: string[] }) => void
+  onStudy: (tab: 'practice' | 'cards', ids: string[]) => void
 }
 
 const filters = { all: '全部', notes: '笔记', favorites: '收藏', tasks: '任务记录', active: '进行中', paused: '已暂停' } as const
 
-export default function NotesPage({ onBlockChange, accountEmail, opened, setOpened, initialNoteId, history, onGenerate, onAsk }: NotesPageProps) {
+export default function NotesPage({ onBlockChange, accountEmail, opened, setOpened, initialNoteId, history, onGenerate, onAsk, onStudy }: NotesPageProps) {
   const requested = useRef(initialNoteId)
   const returnScroll = useRef(0)
   const [notes, setNotes] = useState<Note[]>([])
@@ -272,7 +273,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     const titles = selectable.filter(row => selected.some(item => item.id === row.note?.id)).map(row => row.title)
     if (!selected.length || !window.confirm('永久删除所选的 ' + selected.length + ' 篇笔记？\n' +
       titles.slice(0, 6).map(title => '《' + title + '》').join('、') + (titles.length > 6 ? ' 等' : '') +
-      '\n历史版本、原文、关联任务和使用这些笔记的知识库对话也会删除。此操作无法撤销。')) return
+      '\n历史版本、原文、任务、相关知识库对话、摘录、练习题和记忆卡片及其学习记录也会删除。此操作无法撤销。')) return
     await mutate(async () => {
       await organizationApi.remove(accountEmail, selected)
       const removed = new Set(selected.map(item => item.id))
@@ -309,6 +310,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
   }
 
   if (opened) return <NoteWorkspace initial={opened} accountEmail={accountEmail} onBlockChange={onBlockChange}
+    onStudy={(tab, id) => onStudy(tab, [id])}
     showVersions={'id' in opened && compareId === opened.id}
     onGenerate={onGenerate}
     onClose={() => setOpened()}
@@ -392,9 +394,13 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
         <button className="note-secondary" disabled={locked || !selected.length} onClick={() => setDialog({ kind: 'tags', selected })}>修改标签</button>
         <button className="note-secondary" disabled={locked || !selected.length} onClick={exportSelected}>导出 Markdown</button>
         <button className="note-delete" disabled={locked || !selected.length} onClick={deleteSelected}>永久删除</button>
+        <button className="note-secondary" disabled={locked || !selected.length || selected.length > 100}
+          onClick={() => onStudy('practice', selected.map(item => item.id))}>智能练习</button>
+        <button className="note-secondary" disabled={locked || !selected.length || selected.length > 100}
+          onClick={() => onStudy('cards', selected.map(item => item.id))}>生成卡片</button>
         <button className="note-primary" disabled={locked || !selected.length || selected.length > 100}
           onClick={() => onAsk({ noteIds: selected.map(item => item.id) })}>知识库提问</button>
-        {selected.length > 100 && <small>一次最多可选择 100 篇提问。</small>}
+        {selected.length > 100 && <small>练习、制卡和提问一次最多选择 100 篇。</small>}
       </div>}
       {dialog && <LibraryEditor dialog={dialog} folders={org.folders} tags={tags} busy={busy} close={() => setDialog(undefined)}
         onFolder={saveFolder} onRemove={removeFolder} onChange={organize} />}
