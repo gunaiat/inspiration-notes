@@ -27,6 +27,13 @@
   font-weight: 550;
 }
 .study-tabs button[aria-pressed=true] { color: #245641; background: #fff; box-shadow: 0 1px 4px #27442c1c; }
+.study-tabs button:disabled, .study-review-trigger:disabled { opacity: .55; cursor: not-allowed; }
+.study-review-trigger {
+  border: 1px solid #d5e6da; background: #eef6ef; color: #28563f; font-weight: 600; font-size: 13px;
+  padding: 6px 10px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+}
+.study-review-trigger:hover:not(:disabled) { background: #e2f0e6; }
+.study-map-host { flex: 1; min-width: 0; min-height: 0; overflow: hidden; position: relative; }
 .study-controls .text-button, .study-controls a { font-size: 13px; color: #38654e; }
 .study-controls a { text-decoration: none; }
 .study-controls a:hover { text-decoration: underline; }
@@ -77,6 +84,7 @@
 .study-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 @media (max-width: 680px) {
   .study-controls { padding: 8px 12px; gap: 9px; }
+  .study-controls .study-review-trigger { padding: 5px 7px; font-size: 12px; }
   .study-controls .text-button, .study-controls a, .study-tabs button { font-size: 12px; }
   .study-tabs button { padding-inline: 7px; }
   .source-text header, .source-text ol { padding-inline: 14px; }

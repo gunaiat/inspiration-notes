@@ -2,6 +2,7 @@
   display: flex; align-items: center; gap: 8px;
 }
 .note-toolbar .version-button { gap: 0; }
+.note-tools .note-export { display: inline-flex; align-items: center; gap: 6px; }
 .version-button svg { margin-right: 6px; }
 .draft-tools { justify-content: space-between; margin: 0 0 10px; flex-wrap: wrap; }
 .draft-tools > div { margin-left: auto; }
@@ -12,7 +13,7 @@
 .draft-hint { font-size: 12px; line-height: 1.7; color: #627569; margin: 9px 0 0; }
 .note-workspace .note-toolbar, .note-tools { flex-wrap: wrap; }
 @media (max-width: 520px) {
-  .note-toolbar .version-button svg, .note-toolbar .chat-toggle svg, .note-toolbar [role=status] { display: none; }
+  .note-toolbar .version-button svg, .note-toolbar .chat-toggle svg, .note-toolbar .note-export svg, .note-toolbar [role=status] { display: none; }
   .note-workspace .note-toolbar { padding-inline: 10px; }
   .note-workspace .note-tools { gap: 5px; }
 }

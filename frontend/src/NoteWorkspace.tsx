@@ -4,11 +4,14 @@ import { confirmNoteDeletion, deleteSavedNote } from './library'
 import { appendAnswer, type ChatInput, type Turn } from './chatApi'
 import QuoteActions from './QuoteActions'
 import { useAnnotations } from './AnnotationTools'
+import type { SavedReview } from './AiReviewDialog'
 import './noteChat.css'
 import './editTools.css'
 
 const NoteReader = lazy(() => import('./NoteReader'))
-const VideoReader = lazy(() => import('./VideoReader'))
+const ReadingPane = lazy(() => import('./ReadingPane'))
+const AiReviewDialog = lazy(() => import('./AiReviewDialog'))
+const ExportDialog = lazy(() => import('./ExportDialog'))
 const NoteChat = lazy(() => import('./NoteChat'))
 const VersionDialog = lazy(() => import('./VersionDialog'))
 const AiEditDialog = lazy(() => import('./AiEditDialog'))
@@ -43,6 +46,10 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const [chat, setChat] = useState<{ open: boolean; suggestion?: ChatInput }>()
   const [answering, setAnswering] = useState(false)
   const [versions, setVersions] = useState(!!showVersions)
+  const [exporting, setExporting] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
+  const [report, setReport] = useState<SavedReview>()
+  const [mapBusy, setMapBusy] = useState(false)
   const [editing, setEditing] = useState<TextRange>()
   const [focusRange, setFocusRange] = useState<TextRange>()
   const [selected, setSelected] = useState(0)
@@ -53,7 +60,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const model = saved ? saved.model : initial.model
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
   const annotations = useAnnotations(accountEmail, reading && !dirty ? saved : null, initialAnnotationId)
-  const blocked = busy || answering || versions || !!editing || !!annotations.dialog
+  const blocked = busy || answering || versions || !!editing || !!annotations.dialog || exporting || reviewing || mapBusy
 
   function locate(range: TextRange) {
     setChat(undefined)
@@ -63,6 +70,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   function applyEdit(content: string, range: TextRange) {
     setEditing(undefined)
+    setReviewing(false)
     setVersions(false)
     setUndo(draft.content)
     setDraft({ ...draft, content })
@@ -71,6 +79,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   }
 
   function acceptSaved(note: Note) {
+    setReport(undefined)
     setSaved(note)
     setDraft({ title: note.title, content: note.content })
     setUndo(undefined)
@@ -143,7 +152,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || versions || editing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || versions || editing
+        || reviewing || exporting || mapBusy || document.fullscreenElement) return
       if (chat?.open) hideChat()
       else close()
     }
@@ -180,16 +190,6 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     } finally { setBusy(false) }
   }
 
-  const exportMarkdown = () => {
-    const filename = draft.title.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 100) || '未命名笔记'
-    const url = URL.createObjectURL(new Blob([draft.content], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${filename}.md`
-    link.click()
-    URL.revokeObjectURL(url)
-  }
-
   return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'}>
     <header className="note-toolbar">
       <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={blocked} aria-label={'返回' + backLabel}>
@@ -220,7 +220,11 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
           </svg>
           {answering && !chat?.open ? '回答中…' : 'AI 问答'}
         </button>}
-        <button className="note-secondary" onClick={exportMarkdown} disabled={busy}>导出<span> Markdown</span></button>
+        <button className="note-secondary note-export" onClick={() => setExporting(true)} disabled={busy}
+          aria-haspopup="dialog" title="导出 PDF、Word、Markdown 或 HTML">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
+          </svg>导出</button>
         {!reading && <button className="note-secondary" disabled={busy} onClick={() => setReading(true)}>预览</button>}
         {reading ? <button className="note-primary" disabled={blocked} onClick={() => { setChat(undefined); setSelected(0); setReading(false) }}>编辑笔记</button>
           : <button className="note-primary" disabled={busy} onClick={save}>保存笔记</button>}
@@ -228,12 +232,12 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     </header>
     <div className="note-content-area">
     <div className="reading-surface">
-    {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
-      <VideoReader id={noteId} title={draft.title} content={draft.content} source={source} account={accountEmail} onSource={setSource}
-        model={model} blocked={blocked} onLocate={locate} marks={annotations.marks}
-        onGenerate={() => {
+    {reading && saved && source !== undefined && !sourceError ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
+      <ReadingPane note={saved} draft={dirty ? draft : undefined} source={source} account={accountEmail} onSource={setSource}
+        blocked={blocked} onLocate={locate} marks={annotations.marks} onMapBusy={setMapBusy} onReview={() => setReviewing(true)}
+        onGenerate={video => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
-          onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)
+          onGenerate(video.url, video.template_id || undefined, video.transcript ? saved.id : undefined)
         }} />
     </Suspense> : <div className="note-scroll" ref={scroller}>
       <div className={reading ? 'note-sheet' : 'note-sheet editing'}>
@@ -284,6 +288,11 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     </Suspense>}
     </div>
     <Suspense fallback={<p className="notes-empty" role="status">正在加载工具…</p>}>
+      {exporting && <ExportDialog account={accountEmail} notes={[saved ? { ...saved, ...draft } : draft]}
+        onClose={() => setExporting(false)} />}
+      {reviewing && saved && source && <AiReviewDialog account={accountEmail} note={saved} source={source}
+        report={report && report.updatedAt === saved.updated_at && report.sourceVersion === source.version ? report : undefined}
+        onReport={setReport} onClose={() => setReviewing(false)} onApply={applyEdit} />}
       {editing && <AiEditDialog account={accountEmail} note={saved} draft={{ ...draft, content: draft.content.replace(/\r\n?/g, '\n') }} selection={editing}
         sourceVersion={source?.version} hasSource={!!source?.transcript} onClose={() => setEditing(undefined)} onApply={applyEdit} />}
       {versions && saved && <VersionDialog account={accountEmail} note={saved} onClose={() => setVersions(false)}
