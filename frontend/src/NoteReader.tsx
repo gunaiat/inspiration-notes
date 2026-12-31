@@ -68,9 +68,11 @@ interface ReaderProps extends BodyProps {
   model?: string | null
   noteId?: string
   marks?: ReaderMarks
+  onOutline?: (headings: Array<{ title: string; level: number }>) => void
+  mapTarget?: { index: number }
 }
 
-export default function NoteReader({ title, content, noteId, model, source, marks }: ReaderProps) {
+export default function NoteReader({ title, content, noteId, model, source, marks, onOutline, mapTarget }: ReaderProps) {
   const article = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -82,6 +84,7 @@ export default function NoteReader({ title, content, noteId, model, source, mark
   const [expanded, setExpanded] = useState(true)
   const [height, setHeight] = useState(0)
   const jumpPosition = useRef<number | null>(null)
+  const headingIndex = useRef<Section[]>([])
   const [showMarks, setShowMarks] = useState(false)
   const [active, setActive] = useState('')
   const [ranges, setRanges] = useState(new Map<string, Range>())
@@ -118,6 +121,8 @@ export default function NoteReader({ title, content, noteId, model, source, mark
     const body = article.current!
     const scroll = body.closest<HTMLElement>('.note-scroll')
     const { roots, sections } = readOutline(body)
+    headingIndex.current = sections
+    onOutline?.(sections.map(({ label, heading }) => ({ title: label, level: Number(heading.tagName[1]) })))
     setOutline(roots)
     if (!scroll || (!sections.length && !canMark)) return
 
@@ -149,7 +154,7 @@ export default function NoteReader({ title, content, noteId, model, source, mark
       observer.disconnect()
       scroll.removeEventListener('scroll', trackSection)
     }
-  }, [title, content, source, canMark])
+  }, [title, content, source, canMark, onOutline])
 
   function locate(id: string) {
     const range = ranges.get(id)
@@ -215,6 +220,19 @@ export default function NoteReader({ title, content, noteId, model, source, mark
     jumpPosition.current = scroll.scrollTop
     setCurrent(index)
   }
+
+  // The map and outline use the same rendered headings, including repeated titles.
+  useLayoutEffect(() => {
+    if (!mapTarget) return
+    setShowMarks(false)
+    const target = headingIndex.current[mapTarget.index]
+    if (target) jump(target)
+    else {
+      const scroll = article.current?.closest<HTMLElement>('.note-scroll')
+      if (scroll) scroll.scrollTop = 0
+      setCurrent(0)
+    }
+  }, [mapTarget])
 
   function renderItems(items: Section[]) {
     return <ol>{items.map((item) => <li key={item.index}>

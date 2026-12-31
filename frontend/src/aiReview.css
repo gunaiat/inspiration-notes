@@ -1,0 +1,60 @@
+.ai-review {
+  width: min(904px, 95vw); max-width: none; max-height: min(90dvh, 960px);
+  padding: 0; border: 1px solid #dae6dd; border-radius: 20px; color: #284638; background: white;
+  font-size: 14px; line-height: 1.7; box-shadow: 0 16px 80px #112b2026;
+}
+.ai-review::backdrop { background: #142b2280; }
+.ai-review[open] { display: flex; flex-direction: column; }
+.ai-review.is-setup { width: min(530px, 94vw); }
+.ai-review :is(header, footer), .review-summary, .review-item label, .ai-review footer label {
+  display: flex; align-items: center; gap: 10px;
+}
+.ai-review :is(header, footer), .review-summary { padding: 16px 24px; flex: none; }
+.ai-review header { border-bottom: 1px solid #e7eee8; }
+.review-symbol { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; color: #316349; background: #e9f3eb; flex: none; }
+.ai-review header div { min-width: 0; }
+.ai-review h2 { font-size: 19px; margin: 0; line-height: 1.5; }
+.ai-review header p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #647769; margin: 0; }
+.ai-review header button { margin-left: auto; font-size: 24px; color: #577265; padding: 5px; }
+.review-content { overflow: auto; padding: 20px 24px; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.review-content p { margin: 0; }
+.review-content ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; margin: 14px 0 22px; }
+.review-content li, .review-kind { border-radius: 6px; font-size: 12px; padding: 3px 9px; color: #346849; background: #eaf4ec; }
+.review-model { padding: 15px 18px; background: #f5f8f5; border-radius: 12px; color: #475d50; }
+.review-model p { margin-top: 6px; font-size: 13px; }
+.review-model .text-button { font-size: 12px; color: #35674d; margin-top: 8px; }
+.review-model a { color: #326045; display: block; }
+.review-summary { flex-wrap: wrap; padding-block: 12px; background: #f6f9f5; }
+.review-summary span, .ai-review footer span { font-size: 12px; color: #576e61; overflow-wrap: anywhere; }
+.review-summary button { font-size: 13px; margin-left: auto; color: #306048; }
+.review-item { padding: 16px; border: 1px solid #e0e7e1; border-radius: 14px; }
+.review-item[data-checked=true] { border-color: #abc9b5; }
+.review-item + .review-item, .review-filtered + .review-item { margin-top: 16px; }
+.review-item label { align-items: flex-start; cursor: pointer; }
+.ai-review input[type=checkbox] { accent-color: #35664e; width: 16px; height: 16px; flex: none; margin: 4px 0; cursor: pointer; }
+.review-kind { flex: none; font-weight: 600; }
+.review-kind.inaccurate { background: #fcece6; color: #954a35; }
+.review-kind.duplicate { background: #fff4df; color: #835715; }
+.review-kind.logic { background: #ebf0fb; color: #445e97; }
+.review-diff { margin: 14px 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.review-diff > div { background: #faf6f3; padding: 12px 14px; border-radius: 9px; color: #49413c; }
+.review-diff > div + div { background: #f1f7f1; color: #254b36; }
+.review-diff p { white-space: pre-wrap; }
+.review-diff b, .review-item blockquote b { font-size: 12px; margin-right: 9px; }
+.review-diff mark { background: #f9dcd2; color: #7a3122; }
+.review-diff div + div mark { background: #cdebd4; color: #164f2e; }
+.review-item blockquote { color: #526c5d; font-size: 13px; border-left: 3px solid #c9dfcf; padding-left: 12px; margin: 0; white-space: pre-wrap; }
+.ai-review footer { border-top: 1px solid #e7eee8; flex-wrap: wrap; justify-content: flex-end; }
+.ai-review footer label { cursor: pointer; }
+.ai-review footer span { margin-right: auto; }
+.ai-review .review-alert, .review-filtered { font-size: 13px; color: #914225; }
+.ai-review .review-alert { margin: 0; padding: 10px 24px; background: #fff6ed; overflow: auto; }
+@media (max-width: 660px) {
+  .ai-review :is(header, footer), .review-content, .review-summary { padding: 12px 14px; }
+  .review-item { padding: 12px; }
+  .review-diff { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .review-item label { flex-wrap: wrap; gap: 6px; }
+  .review-item strong { flex-basis: 100%; font-size: 13px; }
+  .ai-review footer span { order: -1; width: 100%; }
+  .ai-review footer label { margin-right: auto; }
+}
