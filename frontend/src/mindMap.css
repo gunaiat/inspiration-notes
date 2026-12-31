@@ -55,7 +55,7 @@
 }
 .mm-diagram:active { cursor: grabbing; }
 .mm-node, .mm-fold { cursor: pointer; outline: none; }
-.mm-node:hover rect, .mm-node:focus-visible rect, .mm-fold:hover circle:last-of-type,
+.mm-node:hover > rect, .mm-node:focus-visible > rect, .mm-fold:hover circle:last-of-type,
 .mm-fold:focus-visible circle:last-of-type { stroke-width: 2.5; stroke-opacity: 1; stroke: #386c54; }
 .mm-dock { align-self: center; box-shadow: 0 6px 20px #2744380d; }
 .mm-dock button { min-width: 34px; }

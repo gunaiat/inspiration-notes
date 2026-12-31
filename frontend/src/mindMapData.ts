@@ -91,6 +91,7 @@ function wrap(label: string, size: number, limit: number, maxLines: number) {
 
 export interface MapBox {
   node: MapNode
+  badge?: { label: string; height: number }
   depth: number
   side: number
   color: number
@@ -110,10 +111,12 @@ export function layoutMap(root: MapNode, collapsed: Set<string>, compact = false
   function measure(node: MapNode, depth: number): Branch {
     const size = depth === 0 ? 18 : depth === 1 && !node.point ? 16 : 14
     const { lines, width } = wrap(node.label, size, depth === 0 ? 232 : 186, node.point ? 7 : 4)
+    // Reserve a separate row so the provenance survives wrapping and SVG/PNG export.
+    const badge = node.point ? { label: 'AI 提炼', height: 24 } : undefined
     const box: MapBox = {
-      node, depth, color: 0, size, lines, x: 0, y: 0, side: 1,
-      width: Math.max(depth === 0 ? 146 : 88, width + (depth === 0 ? 44 : node.point ? 42 : 34)),
-      height: (size + 7) * lines.length + (depth === 0 ? 30 : depth === 1 ? 24 : 18),
+      node, badge, depth, color: 0, size, lines, x: 0, y: 0, side: 1,
+      width: Math.max(depth === 0 ? 146 : 88, width + (depth === 0 ? 44 : 34)),
+      height: (size + 7) * lines.length + (depth === 0 ? 30 : depth === 1 ? 24 : 18) + (badge?.height ?? 0),
     }
     const children = collapsed.has(node.id) ? [] : node.children.map(child => measure(child, depth + 1))
     return { box, children, span: Math.max(box.height, stackHeight(children, 14)) }

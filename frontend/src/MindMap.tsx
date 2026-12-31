@@ -59,26 +59,31 @@ const Drawing = memo(function Drawing({ layout, collapsed, onJump, onFold }: Dra
   return <>
     {layout.links.map(link => <path key={link.to.node.id} fill="none" d={edge(link, layout.compact)}
       stroke={colors[link.to.color % colors.length][0]} strokeWidth={link.to.depth === 1 ? 2.4 : 1.6} />)}
-    {layout.boxes.map(({ node, depth, x, y, width, height, lines, size, color, side }, index) => {
+    {layout.boxes.map(({ node, badge, depth, x, y, width, height, lines, size, color, side }, index) => {
       const [accent, tint, ink] = colors[color % colors.length]
       const root = depth === 0
       const main = depth === 1 && !node.point
       const folded = collapsed.has(node.id)
       const jump = () => onJump(node.section)
       const label = node.label.replace(/[\x00-\x1f\ufffe\uffff]/g, ' ')
+      const provenance = badge && badge.label + '，未经原文核实'
       return <g key={node.id} data-box={index} transform={'translate(' + x + ' ' + y + ')'}>
         <g className="mm-node" tabIndex={0} role="button" aria-label={'阅读「' + label + '」'}
+          aria-description={provenance}
           onClick={jump} onKeyDown={event => activate(event, jump)}>
-          <title>{label}</title>
+          <title>{provenance ? label + '（' + provenance + '）' : label}</title>
           <rect x={-width / 2} y={-height / 2} rx={root ? 15 : 10} width={width} height={height}
             fill={root ? '#315e4c' : main ? tint : 'white'} stroke={root ? '#254d3d' : accent}
             strokeWidth={main ? 1.4 : 1} strokeOpacity={main ? .9 : .72} />
-          {node.point && <path fill={accent} transform={'translate(' + (12 - width / 2) + ' 0)'}
-            d="M5 -7 Q5 -1 11 0 Q5 1 5 7 Q4 1 -1 0 Q4 -1 5 -7" />}
+          {badge && <g transform={'translate(0 ' + (18 - height / 2) + ')'}>
+            <rect x="-34" y="-10" width="68" height="20" rx="6" fill={tint} />
+            <path fill={ink} d="M-22 -6 Q-21 -1 -16 0 Q-21 1 -22 6 Q-23 1 -28 0 Q-23 -1 -22 -6" />
+            <text x="7" y="4.2" fontSize="12" fontWeight="650" fill={ink} textAnchor="middle">{badge.label}</text>
+          </g>}
           <text fontSize={size} fill={root ? 'white' : main ? ink : '#30463d'}
             fontWeight={root || main ? 650 : node.point ? 400 : 500} textAnchor="middle">
-            {lines.map((line, i) => <tspan key={i} x={node.point ? 7 : 0}
-              y={(i - (lines.length - 1) / 2) * (size + 7) + size * .35}>{line}</tspan>)}
+            {lines.map((line, i) => <tspan key={i} x={0}
+              y={(i - (lines.length - 1) / 2) * (size + 7) + size * .35 + (badge?.height ?? 0) / 2}>{line}</tspan>)}
           </text>
         </g>
         {!root && !!node.children.length && <g className="mm-fold" tabIndex={0} role="button"
@@ -315,8 +320,10 @@ export default function MindMap({ account, note, sections, onJump, onBusy }: Pro
       <button type="button" onClick={() => job.current?.abort()} title="停止后已发出的请求仍可能计费">停止</button></div>
       : error ? <div className="mm-notice" role="alert">{error}
         <button type="button" onClick={() => setError('')}>关闭</button></div>
-      : showPoints && result ? <div className="mm-notice">AI 提炼了 {result.points.length} 个知识点{result.partial && '，仅参考了部分内容'}，请对照正文核实。</div>
-      : !sections.length && <div className="mm-notice">正文没有章节标题。添加 Markdown 标题可自动生成分支，也可以用 AI 提炼知识点。</div>}
+      : !sections.length && !showPoints && <div className="mm-notice">正文没有章节标题。添加 Markdown 标题可自动生成分支，也可以用 AI 提炼知识点。</div>}
+    {showPoints && result && <div className="mm-notice" role="note">
+      AI 提炼的 {result.points.length} 个知识点未经原文核实，请对照正文确认。{result.partial && '本次仅参考了部分内容。'}
+    </div>}
     <Canvas layout={layout} diagram={diagram} size={size} onSize={setSize} full={full} collapsed={collapsed} onFold={fold}
       onFull={() => setFull(!full)} onJump={index => { setFull(false); onJump(index) }} />
     <p className="mm-hint">拖动平移 · 滚轮或双指缩放 · 点击节点阅读正文</p>

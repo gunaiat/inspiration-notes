@@ -85,3 +85,24 @@ test('narrow screens lay out one vertical tree in reading order and bound unusua
     assert.ok(box.y - box.height / 2 > prev.y + prev.height / 2)
   }
 })
+
+test('AI provenance has a dedicated row on both layouts, even when a point matches a heading', () => {
+  const text = '提交规范'
+  const headings = [{ title: '正文', level: 2 }, { title: text, level: 3 }]
+  const long = '核'.repeat(80)
+  const points = [{ section: 0, label: text }, { section: 0, label: long }]
+  const tree = mapTree('笔记', headings, points, 0)
+  for (const compact of [false, true]) {
+    const boxes = layoutMap(tree, new Set(), compact).boxes
+    const [heading] = boxes.filter(b => b.node.label === text && !b.node.point)
+    const [point, wrapped] = boxes.filter(b => b.node.point)
+    assert.ok(boxes.filter(b => !b.node.point).every(b => !b.badge))
+    assert.equal(point.badge.label, 'AI 提炼')
+    assert.equal(point.height, heading.height + point.badge.height)
+    assert.equal(point.node.section, 0)
+    assert.equal(wrapped.badge.label, 'AI 提炼')
+    assert.equal(wrapped.lines.join(''), long)
+    assert.ok(wrapped.y - wrapped.height / 2 > point.y + point.height / 2)
+    assert.ok(!layoutMap(tree, new Set(['h0']), compact).boxes.some(b => b.badge))
+  }
+})
