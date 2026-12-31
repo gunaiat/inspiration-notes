@@ -109,6 +109,78 @@ def test_mind_map_uses_only_body_and_indexed_headings_and_supports_no_headings(c
     assert len(provider["calls"]) == 2
 
 
+@pytest.mark.parametrize("headings", [
+    [], ["第一章"], ["第二章", "第一章"], ["第一章", "额外章节"], ["第一章", "第二章", "代码里的假标题"],
+    ["第一章", "第二章", "第一章"], ["第一章", "只是一个段落"],
+])
+def test_tampered_map_outline_is_rejected_before_billing(clients, provider, headings):
+    alice = clients[0]
+    body = "## 第一章\n\n只是一个段落\n\n第二章\n---\n\n~~~md\n## 代码里的假标题\n~~~"
+    path, params = create(alice, body)
+    response = alice.post(path + "/mindmap", headers=ALICE, json={**params, "headings": headings})
+    assert response.status_code == 409 and "目录" in response.json()["detail"]
+    assert not provider["calls"] and alice.get("/api/ai/status").json()["calls"] == 0
+
+
+def test_outline_matches_rendered_text_and_preserves_repeated_headings(clients, provider):
+    body = (
+        "# **Git** 与 [分支][ref] &amp; `diff` #\r\n\r\n"
+        "> ## 例子\r\n\r\n    ## 缩进代码\r\n\r\n"
+        "~~例子~~\r\n===\r\n\r\n## ![示意图](image.png) <em>说明</em>\r\n\r\n"
+        "##\r\n\r\n[ref]: https://example.com/"
+    )
+    alice = clients[0]
+    path, params = create(alice, body)
+    headings = ["Git 与 分支 & diff", "例子", "例子", "示意图 说明"]
+    provider["reply"] = {"points": [{**POINT, "section": 2}]}
+    response = alice.post(path + "/mindmap", headers=ALICE, json={**params, "headings": headings})
+    assert response.status_code == 200
+    assert provider["calls"][0][3]["headings"] == list(enumerate(headings))
+    assert response.json()["points"][0]["section"] == 2
+
+
+def test_map_accepts_rendered_playback_times_but_never_forwards_client_titles(clients, provider):
+    alice = clients[0]
+    path, params = create(alice, "## 分支 [00:00:07]\n\n## 合并 [01:09]")
+    response = alice.post(path + "/mindmap", headers=ALICE, json={**params, "headings": ["分支 00:00:08", "合并 01:09"]})
+    assert response.status_code == 409 and not provider["calls"]
+    response = alice.post(path + "/mindmap", headers=ALICE, json={**params, "headings": ["分支 00:00:07", "合并 01:09"]})
+    assert response.status_code == 200
+    assert provider["calls"][0][3]["headings"] == [(0, "分支 [00:00:07]"), (1, "合并 [01:09]")]
+
+
+def test_map_checks_the_saved_revision_again_after_outline_parsing(clients, provider, monkeypatch):
+    alice = clients[0]
+    path, params = create(alice)
+    parse = note_analysis._saved_headings
+
+    def update_during_parse(body):
+        with closing(connect()) as db, db:
+            db.execute("UPDATE notes SET updated_at='newer' WHERE id=?", (path.split("/")[-1],))
+        return parse(body)
+
+    monkeypatch.setattr(note_analysis, "_saved_headings", update_during_parse)
+    response = alice.post(path + "/mindmap", headers=ALICE, json={**params, "headings": ["本地分支"]})
+    assert response.status_code == 409
+    assert not provider["calls"] and alice.get("/api/ai/status").json()["calls"] == 0
+
+
+def test_map_checks_long_outline_before_truncating_for_model():
+    titles = [f"章节 {i}" for i in range(1001)]
+    titles[0] = "🐳" * 201
+    body = "\n".join("## " + title for title in titles)
+    sample = [titles[round(i * 1000 / 499)][:200] for i in range(500)]
+    request = note_analysis.MapRequest(expected_updated_at="v", headings=sample)
+    data = note_analysis._context(body, "", request).payload
+    assert data["partial"]
+    assert data["headings"][0] == (0, "🐳" * 16)
+    assert data["headings"][-1] == (499, "章节 1000")
+    request.headings[0] = "🐳" * 199 + "假"
+    with pytest.raises(note_analysis.HTTPException) as error:
+        note_analysis._context(body, "", request)
+    assert error.value.status_code == 409
+
+
 @pytest.mark.parametrize(("route", "options"), [("/review", {"expected_source_version": 0}),
                                                 ("/mindmap", {"headings": ["本地分支"]})])
 def test_private_inputs_revisions_and_quota_are_checked_before_calling(clients, provider, route, options):
@@ -186,6 +258,7 @@ def test_long_inputs_preserve_start_and_end_within_budget():
     assert data["note"].startswith("开头") and data["note"].endswith("结尾")
     assert data["transcript"].startswith("甲") and data["transcript"].endswith("乙")
     mapping = note_analysis.MapRequest(expected_updated_at="v", headings=["标题" * 100] * 500)
+    content = "开头\n\n" + ("## " + "标题" * 100 + "\n") * 500 + "\n结尾"
     data = note_analysis._context(content, "", mapping).payload
     assert data["partial"] and len(data["note"]) + sum(len(title) for _, title in data["headings"]) <= 32_000
     assert data["headings"][-1][0] == 499

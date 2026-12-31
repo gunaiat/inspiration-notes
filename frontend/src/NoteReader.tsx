@@ -39,7 +39,8 @@ function readOutline(article: HTMLElement) {
   // The rendered headings already account for fenced code, setext headings and inline formatting.
   for (const heading of article.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')) {
     const label = heading.textContent.trim()
-    if (!label || heading.closest('.note-heading')) continue
+    // GFM appends a synthetic "Footnotes" heading that isn't a saved section.
+    if (!label || heading.closest('.note-heading, [data-footnotes]')) continue
     const section: Section = { index: sections.length, heading, label, children: [] }
     while (ancestors.length && ancestors.at(-1)!.heading.tagName >= heading.tagName) ancestors.pop()
     const siblings = ancestors.at(-1)?.children ?? roots
