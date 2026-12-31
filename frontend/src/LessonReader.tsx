@@ -13,10 +13,11 @@ interface Props {
   onBlockChange: (dirty: boolean, busy: boolean) => void
   onBack: () => void
   onJump: (lesson: Lesson) => void
+  onStudy: (tab: 'practice' | 'cards', id: string) => void
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function LessonReader({ account, courseId, noteId, lessonId, blocked, onBlockChange, onBack, onJump, onGenerate }: Props) {
+export default function LessonReader({ account, courseId, noteId, lessonId, blocked, onBlockChange, onBack, onJump, onGenerate, onStudy }: Props) {
   const [course, setCourse] = useState<Course>()
   const [note, setNote] = useState<Note>()
   const [message, setMessage] = useState('')
@@ -73,7 +74,7 @@ export default function LessonReader({ account, courseId, noteId, lessonId, bloc
           title={next?.title} onClick={() => next && onJump(next)}>下一课 →</button>
       </nav>}
       <NoteWorkspace accountEmail={account} initial={note} backLabel="课程目录" onBlockChange={onBlockChange}
-        onClose={onBack} onDeleted={onBack} onSaved={setNote} onGenerate={onGenerate} />
+        onClose={onBack} onDeleted={onBack} onSaved={setNote} onGenerate={onGenerate} onStudy={onStudy} />
     </>}
   </div>
 }

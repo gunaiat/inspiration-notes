@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Note, VideoSource } from './notesApi'
 import NoteReader from './NoteReader'
+import type { ReaderMarks } from './AnnotationTools'
 import NoteQuality from './NoteQuality'
 import Transcript from './TranscriptPanel'
 import { isLocalMedia, platformName, videoUrl } from './videoLink'
@@ -9,6 +10,7 @@ import { selectionLabel } from './videoSelection'
 import './videoReader.css'
 
 interface Props extends Pick<Note, 'id' | 'title' | 'content' | 'model'> {
+  marks?: ReaderMarks
   source: VideoSource
   account: string
   blocked: boolean
@@ -17,7 +19,7 @@ interface Props extends Pick<Note, 'id' | 'title' | 'content' | 'model'> {
   onGenerate: () => void
 }
 
-export default function VideoReader({ id, title, content, model, source, onGenerate, account, onSource, blocked, onLocate }: Props) {
+export default function VideoReader({ id, title, content, model, source, onGenerate, account, onSource, blocked, onLocate, marks }: Props) {
   const [transcript, setTranscript] = useState(false)
   const cues = useMemo(() => timedCues(source.transcript), [source.transcript])
   const selection = selectionLabel(source.selection)
@@ -42,7 +44,7 @@ export default function VideoReader({ id, title, content, model, source, onGener
       <button className="text-button" disabled={blocked} onClick={onGenerate}>{source.transcript ? '换模板生成' : local ? '重新导入' : '重新解析'}</button>
     </div>
     <div className="note-scroll" hidden={transcript}>
-      <NoteReader noteId={id} title={title} content={content} model={model} source={source.url} />
+      <NoteReader noteId={id} title={title} content={content} model={model} source={source.url} marks={marks} />
     </div>
     {transcript && (cues.length
       ? <Transcript account={account} id={id} onSource={onSource} source={source} cues={cues} />
