@@ -3,6 +3,7 @@ import { notesApi, type Note, type NoteInput, type VideoSource } from './notesAp
 import { confirmNoteDeletion, deleteSavedNote } from './library'
 import { appendAnswer, type ChatInput, type Turn } from './chatApi'
 import QuoteActions from './QuoteActions'
+import { useAnnotations } from './AnnotationTools'
 import './noteChat.css'
 import './editTools.css'
 
@@ -14,6 +15,8 @@ const AiEditDialog = lazy(() => import('./AiEditDialog'))
 type TextRange = { start: number; end: number }
 
 interface Props {
+  initialAnnotationId?: string
+  onStudy?: (tab: 'practice' | 'cards', noteId: string) => void
   backLabel?: string
   showVersions?: boolean
   accountEmail: string
@@ -25,7 +28,8 @@ interface Props {
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate, showVersions, backLabel = '我的笔记' }: Props) {
+export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate,
+  showVersions, backLabel = '我的笔记', initialAnnotationId, onStudy }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -48,7 +52,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const noteId = saved?.id
   const model = saved ? saved.model : initial.model
   const dirty = draft.title !== (saved?.title ?? '') || draft.content !== (saved?.content ?? '')
-  const blocked = busy || answering || versions || !!editing
+  const annotations = useAnnotations(accountEmail, reading && !dirty ? saved : null, initialAnnotationId)
+  const blocked = busy || answering || versions || !!editing || !!annotations.dialog
 
   function locate(range: TextRange) {
     setChat(undefined)
@@ -193,6 +198,14 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
       </button>
       <span role="status">{busy ? '处理中…' : dirty ? '未保存' : saved ? '已保存' : '新笔记'}</span>
       <div className="note-tools">
+        {onStudy && reading && saved && <select aria-label="复习这篇笔记" className="note-secondary mark-study"
+          disabled={blocked || dirty} value="" onChange={event => {
+            if (!blocked && !dirty) onStudy(event.target.value === 'cards' ? 'cards' : 'practice', saved.id)
+          }}>
+          <option value="" disabled>复习</option>
+          <option value="practice">智能练习</option>
+          <option value="cards">记忆卡片</option>
+        </select>}
         {saved && <button type="button" className="note-secondary version-button" aria-label="版本管理" disabled={blocked || dirty}
           title={dirty ? '请先保存修改，再查看版本' : '对比同视频笔记或恢复编辑历史'} onClick={() => setVersions(true)}>
           <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" aria-hidden="true">
@@ -217,7 +230,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     <div className="reading-surface">
     {reading && source && noteId ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
       <VideoReader id={noteId} title={draft.title} content={draft.content} source={source} account={accountEmail} onSource={setSource}
-        model={model} blocked={blocked} onLocate={locate}
+        model={model} blocked={blocked} onLocate={locate} marks={annotations.marks}
         onGenerate={() => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return
           onGenerate(source.url, source.template_id || undefined, source.transcript ? noteId : undefined)
@@ -229,7 +242,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
           <button onClick={() => setAttempt((n) => n + 1)}>重试</button></p>}
         {reading ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
           {noteId && source === undefined ? <p className="notes-empty" role="status">正在打开笔记…</p>
-            : <NoteReader noteId={noteId} model={model} title={draft.title || '未命名笔记'} content={draft.content} />}
+            : <NoteReader noteId={noteId} model={model} title={draft.title || '未命名笔记'} content={draft.content}
+              marks={annotations.marks} />}
         </Suspense> : <section className="note-editor" aria-label="编辑笔记">
           <label htmlFor="note-title">标题 <span>{draft.title.length} / 200</span></label>
           <input id="note-title" value={draft.title} maxLength={200} disabled={busy} placeholder="给笔记起个名字"
@@ -261,7 +275,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
       </div>
     </div>}
     </div>
-    {reading && saved && !dirty && !blocked && <QuoteActions content={draft.content} onEdit={setEditing}
+    {annotations.dialog}
+    {reading && saved && !dirty && !blocked && <QuoteActions content={draft.content} onEdit={setEditing} onAnnotate={annotations.create}
       onSelect={suggestion => setChat({ open: true, suggestion })} />}
     {reading && saved && chat && <Suspense fallback={<p className="notes-empty" role="status">加载问答…</p>}>
       <NoteChat account={accountEmail} note={saved} source={source} open={chat.open} suggestion={chat.suggestion}

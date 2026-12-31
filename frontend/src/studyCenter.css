@@ -1,0 +1,19 @@
+.learning-center > .heading-row { margin-bottom: 16px; }
+.learning-art { width: 142px; height: 72px; color: #56816a; }
+.learning-tabs { display: flex; gap: 26px; border-bottom: 1px solid #dfe7df; margin: 0 0 24px; }
+.learning-tabs button {
+  border: 0; background: none; padding: 10px 3px 15px; margin-bottom: -1px; border-bottom: 3px solid transparent;
+  font-size: 14px; color: #62786b; cursor: pointer; display: flex; align-items: center; gap: 7px; white-space: nowrap;
+}
+.learning-tabs svg { width: 19px; height: 19px; }
+.learning-tabs button:hover { color: #315e4c; }
+.learning-tabs button[aria-current] { color: #315e4c; border-color: currentColor; font-weight: 700; }
+@media (max-width: 800px) {
+  .learning-tabs { gap: 14px; }
+  .learning-art { width: 100px; height: 55px; }
+}
+@media (max-width: 560px) {
+  .learning-tabs { justify-content: space-between; margin-bottom: 16px; gap: 2px; }
+  .learning-tabs button { font-size: 13px; padding: 8px 4px 12px; }
+  .learning-tabs svg { display: none; }
+}

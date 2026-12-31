@@ -2,6 +2,7 @@ import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import NoteTitle from './NoteTitle'
+import { BookmarkIcon, locateAnnotations, paintAnnotations, type ReaderMarks } from './AnnotationTools'
 import { playbackLinks } from './videoLink'
 import { readProgress, savePosition } from './videoTimeline'
 import './reader.css'
@@ -66,10 +67,12 @@ interface ReaderProps extends BodyProps {
   title: string
   model?: string | null
   noteId?: string
+  marks?: ReaderMarks
 }
 
-export default function NoteReader({ title, content, noteId, model, source }: ReaderProps) {
+export default function NoteReader({ title, content, noteId, model, source, marks }: ReaderProps) {
   const article = useRef<HTMLElement>(null)
+  const body = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const listId = useId()
@@ -79,6 +82,12 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
   const [expanded, setExpanded] = useState(true)
   const [height, setHeight] = useState(0)
   const jumpPosition = useRef<number | null>(null)
+  const [showMarks, setShowMarks] = useState(false)
+  const [active, setActive] = useState('')
+  const [ranges, setRanges] = useState(new Map<string, Range>())
+  const canMark = !!marks
+  const viewingMarks = canMark && (showMarks || !outline.length)
+  const hasPanel = canMark || !!outline.length
 
   useLayoutEffect(() => {
     const scroll = article.current!.closest<HTMLElement>('.note-scroll')
@@ -110,7 +119,7 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
     const scroll = body.closest<HTMLElement>('.note-scroll')
     const { roots, sections } = readOutline(body)
     setOutline(roots)
-    if (!scroll || !sections.length) return
+    if (!scroll || (!sections.length && !canMark)) return
 
     jumpPosition.current = null
     let narrow: boolean | undefined
@@ -140,7 +149,52 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
       observer.disconnect()
       scroll.removeEventListener('scroll', trackSection)
     }
-  }, [title, content, source])
+  }, [title, content, source, canMark])
+
+  function locate(id: string) {
+    const range = ranges.get(id)
+    const scroll = article.current?.closest<HTMLElement>('.note-scroll')
+    setActive(id)
+    if (!scroll || !range) {
+      setExpanded(true)
+      return
+    }
+    if (scroll.offsetWidth < 700) setExpanded(false)
+    const first = range.getClientRects()[0]
+    if (first) {
+      scroll.scrollTop += first.top - scroll.getBoundingClientRect().top - Math.max(72, scroll.clientHeight / 3)
+      const wide = range.startContainer.parentElement?.closest('pre, .reader-table')
+      if (wide && wide.scrollWidth > wide.clientWidth) {
+        wide.scrollLeft += first.left - wide.getBoundingClientRect().left - 24
+      }
+    }
+    if (typeof Highlight === 'undefined' || !CSS.highlights) {
+      document.getSelection()?.removeAllRanges()
+      document.getSelection()?.addRange(range)
+    }
+  }
+
+  const [pendingJump, setPendingJump] = useState<string>()
+  useLayoutEffect(() => {
+    if (!marks?.items) return
+    const positions = locateAnnotations(body.current!, marks.items, marks.updatedAt)
+    setRanges(positions)
+    if (marks.focusId) {
+      setShowMarks(true)
+      if (!positions.has(marks.focusId) || !compact) setExpanded(true)
+      setPendingJump(marks.focusId)
+      marks.clearFocus()
+    }
+    return paintAnnotations(marks.items, positions)
+  }, [marks?.items, marks?.updatedAt, source, content])
+
+  // Wait for the outline and compact layout to settle before measuring the range.
+  useLayoutEffect(() => {
+    if (pendingJump) {
+      locate(pendingJump)
+      setPendingJump(undefined)
+    }
+  }, [pendingJump])
 
   useLayoutEffect(() => {
     const panel = list.current
@@ -149,7 +203,7 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
     const top = selected.getBoundingClientRect().top - panel.getBoundingClientRect().top
     if (top < 0) panel.scrollTop += top
     else if (top + selected.offsetHeight > panel.clientHeight) panel.scrollTop += top + selected.offsetHeight - panel.clientHeight
-  }, [current, expanded, height, outline])
+  }, [current, active, viewingMarks, expanded, height, outline, ranges])
 
   function jump({ heading, index }: Section) {
     const scroll = heading.closest<HTMLElement>('.note-scroll')
@@ -170,7 +224,12 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
     </li>)}</ol>
   }
 
-  const toc = !!outline.length && <nav className="reader-toc" aria-label="笔记目录"
+  function showPanel(annotations: boolean) {
+    setShowMarks(annotations)
+    setExpanded(annotations !== viewingMarks || !expanded)
+  }
+
+  const toc = hasPanel && <nav className={'reader-toc' + (expanded ? '' : ' is-collapsed')} aria-label="笔记目录"
       onBlur={(event) => {
         if (compact && !event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
       }}
@@ -181,26 +240,45 @@ export default function NoteReader({ title, content, noteId, model, source }: Re
           toggle.current?.focus()
         }
       }}>
-      <button className="reader-toc-toggle" type="button" ref={toggle} aria-expanded={expanded} aria-controls={listId}
-        title={expanded ? '收起目录' : '展开目录'} onClick={() => setExpanded(!expanded)}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-          <path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11" />
-        </svg>
-        目录
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </button>
+      <div className="reader-toc-tabs">
+        {!!outline.length && <button type="button" ref={toggle} aria-expanded={expanded && !viewingMarks} aria-controls={listId}
+          onClick={() => showPanel(false)}>目录</button>}
+        {marks && <button type="button" ref={outline.length ? undefined : toggle} aria-expanded={expanded && viewingMarks}
+          aria-controls={listId} onClick={() => showPanel(true)}>批注{!!marks.items?.length && ' ' + marks.items.length}</button>}
+        <button className="reader-toc-toggle" type="button" aria-expanded={expanded} aria-controls={listId}
+          aria-label={expanded ? '收起侧栏' : '展开侧栏'} onClick={() => setExpanded(!expanded)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+      </div>
       <div id={listId} ref={list} className="reader-toc-list" hidden={!expanded}
         style={{ maxHeight: compact ? height * .55 : Math.max(72, height - 108) }}>
-        {renderItems(outline)}
+        {marks && viewingMarks ? <div className="reader-marks">
+          {marks.error ? <div role="alert">{marks.error}<button onClick={marks.reload}>重新加载</button></div>
+            : !marks.items ? <p role="status">正在读取批注…</p>
+            : !marks.items.length ? <p>选中笔记正文，点击「划线批注」留下重点。</p>
+            : marks.items.map(item => <div key={item.id} data-mark={item.color} className="reader-mark"
+              aria-current={active === item.id ? 'location' : undefined}>
+              <button type="button" className="mark-location" title={item.quote} onClick={() => locate(item.id)}
+                disabled={!ranges.has(item.id)}>
+                <span>{item.quote}</span>
+                {item.comment && <strong>{item.comment}</strong>}
+              </button>
+              {!ranges.has(item.id) && <small>正文有变，无法定位</small>}
+              <div>
+                {item.favorite && <span aria-label="已收藏"><BookmarkIcon filled /></span>}
+                <button type="button" onClick={() => marks.edit(item)}>编辑摘录</button>
+              </div>
+            </div>)}
+        </div> : renderItems(outline)}
       </div>
     </nav>
-  return <div className={compact && outline.length ? 'reader-layout compact' : 'reader-layout'}>
+  return <div className={compact && hasPanel ? 'reader-layout compact' : 'reader-layout'}>
     {toc}
     <article className="note-reader" ref={article}>
       <NoteTitle model={model}>{title}</NoteTitle>
-      <NoteBody content={content} source={source} />
+      <div ref={body} className="annotation-body"><NoteBody content={content} source={source} /></div>
       {!content.trim() && <p className="notes-empty">这篇笔记还没有正文。</p>}
     </article>
   </div>
