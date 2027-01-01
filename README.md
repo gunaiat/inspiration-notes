@@ -370,6 +370,10 @@ npm run build
 .\.venv\Scripts\python.exe -m pytest
 ```
 
+## M0 自动验收
+
+每个 PR 通过 [GitHub Actions](.github/workflows/acceptance.yml) 检查前端测试与构建、后端测试、旧数据库升级和浏览器核心流程。外部服务使用模拟响应，向量模型实验单独在本地运行。见 [M0 验收样本、复现命令与检索对照](docs/m0-acceptance.md)。
+
 ## 规划
 
 - 支持更多视频平台以及本地音视频文件转写。
