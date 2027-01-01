@@ -1,0 +1,96 @@
+{
+  "notes": {
+    "revert": {
+      "title": "Git 公共分支的历史",
+      "body": "公共分支不应随意改写历史。发现错误改动时先与协作者确认影响范围。",
+      "captions": ["已推送的错误提交可以用 git revert 创建一个反向提交。", "把修复分支合入公共分支前先检查自动测试结果。"]
+    },
+    "reset": {
+      "title": "Git 本地操作",
+      "body": "尚未推送的本地提交可以在个人分支上重新整理。",
+      "captions": ["修改最近一次提交说明时，可以使用 git commit --amend。", "git reset --soft 保留暂存区内容。"]
+    },
+    "sqlite": {
+      "title": "数据库一致性",
+      "body": "SQLite 事务使用 ROLLBACK 撤销未提交的写入，避免只保存一半数据。",
+      "captions": ["多次更新应该在一次事务中完成。", "COMMIT 成功以后才能向调用方返回成功。"]
+    },
+    "cache": {
+      "title": "视频生成的费用",
+      "body": "应用额度和实际服务费用需分别统计。个人模型设置和手动校对稿仅供本人使用。",
+      "captions": ["切换模板后可复用公开原文，重新撰写笔记需要计费。", "同一视频命中完整缓存时不消耗生成额度，直接返回独立副本。"]
+    },
+    "http": {
+      "title": "网站静态文件缓存",
+      "body": "浏览器重新访问网站时可以凭 ETag 检查静态文件是否变化。",
+      "captions": ["首次访问会下载网页和样式文件。", "返回 304 表示可以继续使用已保存的副本。"]
+    },
+    "retry": {
+      "title": "长视频任务状态",
+      "body": "任务中断后使用断点续跑，保留已转写的片段并从上次完成处继续。",
+      "captions": ["页面刷新后从任务列表查看状态。", "主动改变模板时会开启新任务。"]
+    },
+    "captions": {
+      "title": "课程听写",
+      "body": "可以上传 SRT 或 VTT 字幕。时间有重叠时先检查讲者是否交替发言。",
+      "captions": ["先检查公开字幕与视频时长是否对应。", "缺少字幕时用语音识别把音轨转换成文字。"]
+    },
+    "terms": {
+      "title": "校对专有名词",
+      "body": "术语词典在整理前替换识别错误的产品名，优先匹配较长的词条。",
+      "captions": ["可以逐句修改转写后的文字。", "修改字幕时保留原时间点。"]
+    },
+    "review": {
+      "title": "学习与记忆",
+      "body": "读完课程后可以根据知识点制作卡片。",
+      "captions": ["回忆答案之后再翻面核对。", "间隔重复会根据记忆难度调整下次复习日期，遗忘的卡片会更早出现。"]
+    },
+    "exam": {
+      "title": "错题整理",
+      "body": "练习结束后可以查看得分、解析和错题。",
+      "captions": ["每道选择题只能提交一次答案。", "重新练习答错的问题时保留原来的作答记录。"]
+    },
+    "queue": {
+      "title": "队列的公平性",
+      "body": "轮询调度依次从每位用户的等待队列取一个任务，防止大批量请求占满资源。",
+      "captions": ["先按用户划分队列。", "运行到一半的任务不会因为新用户加入而终止。"]
+    },
+    "limits": {
+      "title": "CPU 和内存预算",
+      "body": "同时转码的数量要受到内存和处理器负载限制。",
+      "captions": ["高峰期可以暂停接收新文件。", "任务完成之后回收临时空间。"]
+    },
+    "recovery": {
+      "title": "灾难恢复演练",
+      "body": "团队要定期在新的环境中验证备份。",
+      "captions": ["异机恢复需要数据库副本及对应的加密密钥，二者分开保管。", "切换前抽查笔记归属和配置。"]
+    },
+    "versions": {
+      "title": "修改后的笔记",
+      "body": "历史快照可用于对照笔记的不同版本。",
+      "captions": ["恢复旧版前先保存当前稿。", "还原正文不会覆盖校对后的字幕。"]
+    },
+    "deadline": {
+      "title": "Network requests",
+      "body": "A request timeout limits how long a client waits for the server to reply.",
+      "captions": ["Measure the connection delay first.", "Do not retry a paid operation without confirmation."]
+    },
+    "debounce": {
+      "title": "Search input handling",
+      "body": "Excessive requests may cause results to arrive out of order.",
+      "captions": ["Cancel a pending timer on each keystroke.", "Debouncing waits until typing stops before starting the search."]
+    }
+  },
+  "pairs": [
+    {"note": "revert", "kind": "transcript", "evidence": "git revert 创建一个反向提交", "exact": "git revert", "rewrite": "怎样撤回已经推送的提交"},
+    {"note": "sqlite", "kind": "note", "evidence": "ROLLBACK 撤销未提交的写入", "exact": "ROLLBACK", "rewrite": "数据库操作只成功了一部分，如何让这批修改全部作废"},
+    {"note": "cache", "kind": "transcript", "evidence": "命中完整缓存时不消耗生成额度", "exact": "完整缓存", "rewrite": "同一个链接再次做成笔记能免费吗"},
+    {"note": "retry", "kind": "note", "evidence": "断点续跑，保留已转写的片段", "exact": "断点续跑", "rewrite": "视频处理到半途停了，能接着做吗"},
+    {"note": "captions", "kind": "transcript", "evidence": "语音识别把音轨转换成文字", "exact": "语音识别", "rewrite": "没有台词稿的录音怎样变成文本"},
+    {"note": "terms", "kind": "note", "evidence": "术语词典在整理前替换识别错误的产品名", "exact": "术语词典", "rewrite": "自动听写总是把品牌名称写错怎么办"},
+    {"note": "review", "kind": "transcript", "evidence": "间隔重复会根据记忆难度调整下次复习日期", "exact": "间隔重复", "rewrite": "单词卡片答不上来后多久会再考一次"},
+    {"note": "queue", "kind": "note", "evidence": "轮询调度依次从每位用户的等待队列取一个任务", "exact": "轮询调度", "rewrite": "一个人一次上传太多会让其他人一直排不上吗"},
+    {"note": "recovery", "kind": "transcript", "evidence": "异机恢复需要数据库副本及对应的加密密钥", "exact": "异机恢复", "rewrite": "服务器坏了，要在另一台电脑上还原资料需要带走什么"},
+    {"note": "deadline", "kind": "note", "evidence": "request timeout limits how long", "exact": "request timeout", "rewrite": "How do I stop a network call from waiting forever?"}
+  ]
+}
