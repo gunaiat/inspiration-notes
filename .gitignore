@@ -24,6 +24,9 @@ build/
 .next/
 coverage/
 
+# Generated PDF previews
+/output/pdf/
+
 # Local data
 *.db
 *.sqlite
