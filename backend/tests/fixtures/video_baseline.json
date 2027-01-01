@@ -1,0 +1,105 @@
+[
+  {
+    "id": "C01", "kind": "captions", "title": "社区图书角",
+    "cues": [[0, "每人限借 3 本。"], [12, "借期为 14 天，仅可续借一次。"]],
+    "facts": ["限借 3 本", "14 天", "仅可续借一次"]
+  },
+  {
+    "id": "C02", "kind": "captions", "title": "Morning shuttle", "language": "en",
+    "cues": [[2, "Route 9 departs from the east gate."], [18, "It runs every 12 minutes on weekdays only."]],
+    "facts": ["Route 9", "east gate", "12 minutes", "weekdays only"]
+  },
+  {
+    "id": "C03", "kind": "captions", "title": "摄影课", "part": 2,
+    "cues": [[1, "本节只练习逆光人像。"], [15, "保持 ISO 200，将快门设为 1/250 秒。"]],
+    "facts": ["逆光人像", "ISO 200", "1/250 秒"]
+  },
+  {
+    "id": "C04", "kind": "captions", "title": "截取赛程规则", "ranges": [[10, 30], [40, 60]],
+    "cues": [[0, "报名人数为 91。"], [10, "预赛取前 8 名。"], [30, "主持人休息。"], [40, "决赛共 3 轮。"], [60, "颁奖。"]],
+    "facts": ["预赛取前 8 名", "决赛共 3 轮"], "exclude": ["91", "主持人", "颁奖"]
+  },
+  {
+    "id": "C05", "kind": "captions", "title": "词典校对", "glossary": "小组云=CloudLab\n小组=团队",
+    "cues": [[0, "小组云的试用期为 7 天。"], [25, "每个小组 2 个工作区。"]],
+    "facts": ["CloudLab", "7 天", "每个团队 2 个工作区"], "exclude": ["小组", "团队云"]
+  },
+  {
+    "id": "C06", "kind": "captions", "title": "Count aloud", "language": "en",
+    "cues": [[0, "Count to 5."], [5, "Count to 5."], [10, "Now count backwards from 10."]],
+    "facts": ["Count to 5.", "backwards from 10"]
+  },
+  {
+    "id": "A01", "kind": "asr", "title": "无字幕采访",
+    "cues": [[1, "访谈发出 40 份问卷。"], [37, "收回 35 份，剔除 2 份空白问卷。"]],
+    "facts": ["40 份问卷", "收回 35 份", "剔除 2 份"]
+  },
+  {
+    "id": "A02", "kind": "asr", "title": "Outdoor rehearsal", "language": "en",
+    "cues": [[5, "Meet at gate 4."], [20, "If it rains, use room 206 instead."]],
+    "facts": ["gate 4", "If it rains", "room 206"]
+  },
+  {
+    "id": "A03", "kind": "asr", "title": "双段音频", "duration": 210, "part": 3,
+    "cues": [[0, "总计采集 250 条记录。"], [179, "重复项共 18 条。"], [180, "最终保留 232 条。"]],
+    "facts": ["250 条记录", "18 条", "保留 232 条"]
+  },
+  {
+    "id": "A04", "kind": "asr", "title": "音频术语校对", "glossary": "派森=Python",
+    "cues": [[0, "环境版本为派森 3.11。"], [18, "本例只安装 2 个依赖。"]],
+    "facts": ["Python 3.11", "2 个依赖"], "exclude": ["派森"]
+  },
+  {
+    "id": "L01", "kind": "long", "title": "策划展览", "duration": 3600,
+    "exercise": "按展厅平面图调整参观路线，标出每个入口附近的说明牌。",
+    "cues": [[0, "布展从 4 月开始。"], [1800, "原定 6 个展区。"], [3599, "最终开放 5 个展区。"]],
+    "facts": ["4 月开始", "原定 6 个", "最终开放 5 个"]
+  },
+  {
+    "id": "L02", "kind": "long", "title": "Sorting parcels", "duration": 3900, "language": "en",
+    "exercise": "Group parcels by destination and record the delivery sequence.",
+    "cues": [[0, "Start with 180 parcels."], [1950, "Hold back 20 damaged boxes."], [3899, "Ship 160 parcels."]],
+    "facts": ["180 parcels", "20 damaged boxes", "Ship 160 parcels"]
+  },
+  {
+    "id": "L03", "kind": "long", "title": "测绘实习", "duration": 5400, "part": 2,
+    "exercise": "核对地图比例尺，逐一记录建筑入口的位置和朝向。",
+    "cues": [[0, "比例尺为 1:500。"], [2700, "东侧共有 12 栋建筑。"], [5399, "图上误差不得超过 2 毫米。"]],
+    "facts": ["1:500", "12 栋建筑", "不得超过 2 毫米"]
+  },
+  {
+    "id": "L04", "kind": "long", "title": "两小时排练", "duration": 7200,
+    "exercise": "轮流领读，记录停顿的位置，向搭档说明每一次停顿的原因。",
+    "cues": [[0, "第 1 幕由甲组领读。"], [3600, "第 2 幕交换角色。"], [7199, "共完成 8 轮练习。"]],
+    "facts": ["第 1 幕", "第 2 幕交换角色", "8 轮练习"]
+  },
+  {
+    "id": "T01", "kind": "tutorial", "title": "Git 提交顺序",
+    "cues": [[0, "1. 在 feature 分支修改 2 个文件。"], [20, "2. 执行 git add docs/。"], [35, "3. 用 git diff --staged 检查暂存内容。"]],
+    "facts": ["2 个文件", "git add docs/", "git diff --staged"]
+  },
+  {
+    "id": "T02", "kind": "tutorial", "title": "两种方案对比",
+    "cues": [[0, "- 批量：甲 10 条，乙 20 条"], [10, "- 延迟：甲 4 秒，乙 9 秒"]],
+    "facts": ["批量", "10 条", "20 条", "延迟", "4 秒", "9 秒"],
+    "markdown": "| 维度 | 甲 | 乙 |\n| --- | --- | --- |\n| 批量 | 10 条 | 20 条 |\n| 延迟 | 4 秒 | 9 秒 |"
+  },
+  {
+    "id": "T03", "kind": "tutorial", "title": "时间标签作为代码常量",
+    "cues": [[0, "示例只输出 1 行。"], [12, "```python"], [13, "print('[00:00:05]')"], [14, "```"]],
+    "facts": ["1 行", "print('[00:00:05]')"],
+    "markdown": "```python\nprint('[00:00:05]')\n```"
+  },
+  {
+    "id": "F01", "kind": "failure", "title": "受限视频", "failure": "restricted",
+    "rights": {"pay": 1}, "cues": [], "error": "无法公开播放", "charges": 0
+  },
+  {
+    "id": "F02", "kind": "failure", "title": "没有字幕且未授权语音转写", "failure": "no_consent",
+    "cues": [], "error": "未找到公开字幕", "charges": 0
+  },
+  {
+    "id": "F03", "kind": "failure", "title": "生成中途丢失结束事件", "failure": "interrupted",
+    "cues": [[0, "草稿包含 3 个例子。"]], "error": "生成中断", "charges": 1
+  }
+]
