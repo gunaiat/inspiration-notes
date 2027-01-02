@@ -14,15 +14,13 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+from app import local_embeddings as bge
+
 from .retrieval import NOTES, QUERIES, print_report, rank
 
 # Xenova ONNX exports on ModelScope. Check both files before parsing them.
 MODELS = {
-    "bge-small-zh-v1.5": (
-        "08d7186b7de51be7c12444137221ad96825593d6",
-        "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc",
-        "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
-    ),
+    bge.NAME: (bge.REVISION, bge.WEIGHTS, bge.TOKENIZER),
     "multilingual-e5-small": (
         "a68f91cc31363a52c34be8cd041f2cdb10c44017",
         "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
@@ -117,5 +115,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
     parser.add_argument("--download", action="store_true", help="Fetch missing model files from ModelScope")
+    parser.add_argument("--download-only", action="store_true", help="Install and verify the local model without benchmarking")
     args = parser.parse_args()
-    benchmark(args.model, model_files(args.model, args.download))
+    folder = model_files(args.model, args.download or args.download_only)
+    if args.download_only:
+        print(f"Verified {args.model} in {folder}")
+    else:
+        benchmark(args.model, folder)

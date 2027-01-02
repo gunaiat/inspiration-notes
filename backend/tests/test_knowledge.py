@@ -74,7 +74,9 @@ def test_search_matches_chinese_and_technical_terms_in_scope_without_ai(clients,
         assert [hit["note_id"] for hit in found["results"]] == [a["id"]]
     found = search(alice, "分布式")
     assert found["results"][0]["text"] == b["content"] and "敏感内容" not in str(found)
-    assert search(alice, "版本控制", note_ids=[b["id"]]) == {"total_notes": 1, "results": []}
+    empty = search(alice, "版本控制", note_ids=[b["id"]])
+    assert empty["total_notes"] == 1 and empty["results"] == []
+    assert empty["mode"] == "keyword" and "关键词" in empty["message"]
     assert search(bob, "分布式", BOB)["results"][0]["note_id"] == hidden["id"]
     assert alice.get(STATUS).json()["calls"] == 0 and not calls
 
@@ -156,7 +158,7 @@ def test_transcript_revisions_reindex_and_do_not_leak_to_later_turns(clients, ca
                           "[00:00:00] 开始\n[00:01:03] 占位词", "asr", "course")
     first = search(alice, "占位词")["results"]
     assert first == [{"id": 1, "note_id": note_id, "title": "课堂", "kind": "transcript",
-                      "text": "占位词", "seconds": 63}]
+                      "text": "占位词", "seconds": 63, "match": "keyword"}]
     done = ask(alice, "占位词")[-1]
     assert done["turn"]["citations"] == first
     old = done["session"]["id"]

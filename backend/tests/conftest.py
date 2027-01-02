@@ -13,6 +13,8 @@ from app.main import app
 def isolated_database(monkeypatch, tmp_path):
     # The worker checks for interrupted jobs at startup, including during health checks.
     monkeypatch.setenv("INSPIRATION_NOTES_DB_PATH", str(tmp_path / "api.sqlite3"))
+    # The default suite must behave identically with and without local model weights.
+    monkeypatch.setenv("INSPIRATION_KNOWLEDGE_MODEL", "off")
 
 
 @pytest.fixture
