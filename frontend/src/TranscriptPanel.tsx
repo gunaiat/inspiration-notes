@@ -2,12 +2,16 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { notesApi, type VideoSource } from './notesApi'
 import { isLocalMedia, platformName, videoUrl } from './videoLink'
 import { formatTime, matchingCues, type Cue } from './videoTimeline'
+import type { Passage } from './knowledgeApi'
+import { cueAtPassage } from './knowledgePassages'
 
 interface Props {
   account: string
   id: string
+  title: string
   source: VideoSource
   cues: Cue[]
+  passage?: Passage
   onSource: (updated: VideoSource) => void
 }
 
@@ -17,17 +21,20 @@ function highlight(text: string, query: string) {
   return text.split(pattern).map((piece, i) => i % 2 ? <mark key={i}>{piece}</mark> : piece)
 }
 
-const CueList = memo(function CueList({ rows, query, edit, source }: {
+const CueList = memo(function CueList({ rows, query, edit, source, match }: {
   rows: ReturnType<typeof matchingCues>; query: string; edit: (index: number) => void; source: string
+  match: ReturnType<typeof cueAtPassage>
 }) {
   const platform = platformName(source)
   return <ol>{rows.map(({ seconds, text, index }) => {
     const href = videoUrl(source, seconds)
-    return <li key={index}>
+    return <li key={index} className={match?.index === index ? 'passage-hit' : undefined}>
       {href ? <a className="cue-jump" href={href} target="_blank" rel="noreferrer noopener"
         title={'在 ' + platform + ' 跳转至此处'}><time>{formatTime(seconds)}</time></a>
         : <time className="cue-jump">{formatTime(seconds)}</time>}
-      <span>{highlight(text, query)}</span>
+      <span>{match?.index === index
+        ? <>{text.slice(0, match.start)}<mark>{text.slice(match.start, match.end)}</mark>{text.slice(match.end)}</>
+        : highlight(text, query)}</span>
       <button className="text-button cue-edit" aria-label={'校对第 ' + (index + 1) + ' 条字幕'} onClick={() => edit(index)}>校对</button>
     </li>
   })}</ol>
@@ -74,13 +81,14 @@ function Correction({ index, account, id, source, cue, onSource, close }: Pick<P
   </dialog>
 }
 
-export default function TranscriptPanel({ source, cues, account, id, onSource }: Props) {
+export default function TranscriptPanel({ source, cues, account, id, title, onSource, passage }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [filter, setFilter] = useState('')
   const [editing, setEditing] = useState<number | null>(null)
   const [notice, setNotice] = useState('')
   const query = filter.trim()
   const rows = useMemo(() => matchingCues(cues, query), [cues, query])
+  const match = useMemo(() => passage && !query ? cueAtPassage(cues, passage) : undefined, [cues, passage, query])
   const { material, repairs } = source.provenance ?? {}
   const kind = (source.kind === 'captions' ? material === 'subtitle' ? '补充字幕'
     : material === 'media' || isLocalMedia(source.url) ? '内置字幕' : '公开字幕'
@@ -91,19 +99,25 @@ export default function TranscriptPanel({ source, cues, account, id, onSource }:
     return () => window.clearTimeout(timer)
   }, [notice])
   useLayoutEffect(() => {
-    if (panel.current) panel.current.scrollTop = 0
-  }, [query])
+    const scroll = panel.current
+    if (!scroll) return
+    const hit = scroll.querySelector('.passage-hit mark')
+    if (!hit) scroll.scrollTop = 0
+    else scroll.scrollTop += hit.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 4
+  }, [query, match])
   return <section className="source-text" aria-label="视频原文">
     <header>
+      {passage && <h2 title={title}>{title}</h2>}
       <input type="search" aria-label="搜索字幕" placeholder="搜索字幕或时间点" maxLength={100} value={filter}
         onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => {
           if (e.key === 'Escape') { e.preventDefault(); setFilter('') }
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) panel.current?.querySelector<HTMLAnchorElement>('a[href]')?.click()
         }} />
-      <span role="status">{notice || (query ? '匹配 ' + rows.length + ' 条' : kind + ' · ' + cues.length + ' 条')}</span>
+      <span role="status">{notice || (query ? '匹配 ' + rows.length + ' 条'
+        : passage && !match ? '未能定位这个片段，字幕可能已修改。' : kind + ' · ' + cues.length + ' 条')}</span>
     </header>
     <div ref={panel}>
-      {rows.length ? <CueList rows={rows} query={query} source={source.url} edit={setEditing} />
+      {rows.length ? <CueList rows={rows} query={query} match={match} source={source.url} edit={setEditing} />
         : <p className="notes-empty">没有匹配字幕，试试其他关键词。</p>}
     </div>
     {editing !== null && <Correction index={editing} account={account} id={id} source={source} cue={cues[editing]}

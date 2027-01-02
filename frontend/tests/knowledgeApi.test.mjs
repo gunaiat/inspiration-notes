@@ -30,6 +30,56 @@ test('folder search stays local and never posts supplied note contents or a mode
   assert.deepEqual(JSON.parse(requests[0].body), { question: '比较', folder_id: 'course' })
 })
 
+test('index status and retry only send the account, without note data or an AI configuration', async t => {
+  const index = { status: 'failed', model: 'bge', total: 24, ready: 20, failed: 4, message: '暂用关键词检索' }
+  const pending = { ...index, status: 'indexing', failed: 0 }
+  const complete = { ...pending, status: 'ready', ready: 24, message: '' }
+  const requests = mock(t, Response.json(index), Response.json(pending), Response.json(complete))
+  assert.deepEqual(await knowledgeApi.index(account, signal), index)
+  assert.deepEqual(await knowledgeApi.index(account, signal, true), pending)
+  assert.deepEqual(await knowledgeApi.index(account, signal), complete)
+  assert.deepEqual(requests.map(r => [r.url, r.method]), [
+    ['/api/knowledge/index', 'GET'], ['/api/knowledge/index/retry', 'POST'], ['/api/knowledge/index', 'GET'],
+  ])
+  for (const request of requests) {
+    assert.equal(request.body, undefined)
+    assert.equal(request.headers.has('X-Expected-Model-Version'), false)
+  }
+})
+
+test('impossible counts, unknown states and late index results are rejected', async t => {
+  const index = { status: 'ready', model: 'bge', total: 5, ready: 5, failed: 0, message: '' }
+  const controller = new AbortController()
+  const invalid = [{ ready: 4 }, { failed: -1 }, { failed: 2 }, { ready: 2.5 }, { status: 'other' }, { message: [] }]
+  const requests = mock(t, ...invalid.map(changes => Response.json({ ...index, ...changes })), Response.json(index))
+  for (let i = 0; i < invalid.length; i++) await assert.rejects(knowledgeApi.index(account, signal), /不完整/)
+  const pending = knowledgeApi.index(account, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  await assert.rejects(knowledgeApi.index(account, controller.signal, true), { name: 'AbortError' })
+  assert.equal(requests.length, invalid.length + 1)
+})
+
+test('hybrid search, scoped answers and old conversations preserve provenance and keyword fallback', async t => {
+  const subtitle = { ...passage, kind: 'transcript', seconds: 65, match: 'semantic' }
+  const body = { ...passage, id: 2, match: 'hybrid' }
+  const result = { total_notes: 1, mode: 'hybrid', message: '', results: [subtitle, body] }
+  const fallback = { total_notes: 1, mode: 'keyword', message: '索引建立中', results: [{ ...passage, match: 'keyword' }] }
+  const answer = { ...turn, mode: 'hybrid', citations: [subtitle, { ...body, match: 'sample' }] }
+  const previous = { ...turn, mode: null, message: null, citations: [{ ...passage, match: null }] }
+  const requests = mock(t, Response.json(result), Response.json(fallback), stream({ type: 'done', session, turn: answer }),
+    Response.json([previous, answer]), Response.json({ ...result, mode: 'unsupported' }),
+    Response.json({ ...result, results: [{ ...passage, match: 'unsupported' }] }))
+  assert.deepEqual(await knowledgeApi.search(account, { noteIds: ['n1'] }, '换个说法', signal), result)
+  assert.deepEqual(JSON.parse(requests[0].body), { question: '换个说法', note_ids: ['n1'] })
+  assert.deepEqual(await knowledgeApi.search(account, {}, '关键词', signal), fallback)
+  const done = await knowledgeApi.ask(account, sessionScope(session), '比较', session.id, 8, signal, () => {})
+  assert.deepEqual(done.turn, answer)
+  assert.deepEqual(await knowledgeApi.history(account, session.id, signal), [previous, answer])
+  await assert.rejects(knowledgeApi.search(account, {}, '关键词', signal), /不完整/)
+  await assert.rejects(knowledgeApi.search(account, {}, '关键词', signal), /不完整/)
+})
+
 test('missing local full text support is distinguishable from missing model configuration', async t => {
   mock(t, Response.json({ detail: '本机 SQLite 未启用 FTS5，请使用支持全文检索的 Python。' }, { status: 503 }),
     Response.json({ detail: '请先在模型设置中配置生成模型。' }, { status: 503 }))

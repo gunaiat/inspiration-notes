@@ -22,7 +22,7 @@ export function formatDate(value: string) {
 
 export function confirmNoteDeletion(note: Note, dirty = false) {
   const warning = dirty ? '未保存的修改也会丢失。' : ''
-  return window.confirm(`确定永久删除《${note.title}》（${formatDate(note.updated_at)}）吗？\n这篇笔记的历史版本、原文、关联任务和使用它的知识库对话也会删除。关联的摘录、练习题、记忆卡片及其学习记录将一并删除。${warning}此操作无法撤销。`)
+  return window.confirm(`确定永久删除《${note.title}》（${formatDate(note.updated_at)}）吗？\n这篇笔记的历史版本、原文、关联任务和使用它的知识库对话也会删除。关联的摘录、练习题、记忆卡片及其学习记录将一并删除。双向关联会解除，其他笔记保留。${warning}此操作无法撤销。`)
 }
 
 export async function deleteSavedNote(account: string, note: Note) {

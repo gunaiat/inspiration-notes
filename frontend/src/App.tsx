@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import ModelSettings from './ModelSettings'
 import NotesPage from './NotesPage'
 import NoteWorkspace from './NoteWorkspace'
-import type { Scope } from './knowledgeApi'
+import type { Passage, Scope } from './knowledgeApi'
 import VideoWorkspace from './VideoWorkspace'
 import TemplatesPage from './TemplatesPage'
 import TranscriptImport from './TranscriptImport'
@@ -50,6 +50,7 @@ interface View {
   page: Page
   scope?: Scope
   opened?: Note | NoteInput
+  passage?: Passage
   noteId?: string
   history?: boolean
   videoUrl?: string
@@ -63,7 +64,7 @@ interface View {
 }
 
 function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
-  const [{ page, scope, opened, noteId, history, videoUrl, templateId, sourceNoteId, courseId, lessonId, batchUrls, studyTab, studyNotes }, setView] = useState<View>(() => {
+  const [{ page, scope, opened, passage, noteId, history, videoUrl, templateId, sourceNoteId, courseId, lessonId, batchUrls, studyTab, studyNotes }, setView] = useState<View>(() => {
     const params = new URLSearchParams(window.location.search)
     const tab = params.get('tab')
     return { page: navigation.find(item => item.id === params.get('page'))?.id ?? 'overview',
@@ -71,9 +72,9 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
   })
   const openNote = useCallback((id: string) => setView({ page: 'notes', noteId: id }), [])
   const reading = !!opened || (page === 'courses' && !!noteId)
-  const setOpened = useCallback((note?: Note | NoteInput) => {
+  const setOpened = useCallback((note?: Note | NoteInput, passage?: Passage) => {
     setView((view) => view.page === 'notes' || view.page === 'knowledge' || view.page === 'study'
-      ? { ...view, opened: note, noteId: undefined } : view)
+      ? { ...view, opened: note, passage, noteId: undefined } : view)
   }, [])
   const studyNote = (tab: 'practice' | 'cards', id: string) => setView({ page: 'study', studyTab: tab, studyNotes: [id] })
   const startVideo = (url: string, type?: string, source?: string) =>
@@ -166,7 +167,7 @@ function Workspace({ session, onLoggedOut }: { session: Session; onLoggedOut: ()
         {page === 'knowledge' && <Suspense fallback={<p role="status">正在打开知识库…</p>}>
           <KnowledgePage account={session.email} initialScope={scope} hidden={!!opened}
             onBlockChange={onBlockChange} onOpen={setOpened} onLibrary={() => navigate('notes')} />
-          {opened && <NoteWorkspace accountEmail={session.email} initial={opened} backLabel="知识库"
+          {opened && <NoteWorkspace accountEmail={session.email} initial={opened} initialPassage={passage} backLabel="知识库"
             onStudy={studyNote}
             onBlockChange={onBlockChange} onClose={() => setOpened()} onDeleted={() => setOpened()}
             onSaved={setOpened} onGenerate={startVideo} />}
