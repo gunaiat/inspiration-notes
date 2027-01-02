@@ -51,10 +51,46 @@ try {
   console.log('Link preview, generation, note reader and captions passed')
 
   await button('返回我的笔记').click()
+  // Seed one peer in this throwaway account. Exercise both ends of the link via the UI.
+  const peer = '团队协作与回滚'
+  const headers = { 'X-Expected-Account': email }
+  const seeded = await page.request.post(origin + '/api/notes', {
+    headers, data: { title: peer, content: '团队成员使用 git revert 保留历史，提交前应检查改动。' },
+  })
+  assert.equal(seeded.status(), 201)
+  const other = await seeded.json()
   await button('知识库').click()
+  const index = page.locator('.kb-index[data-state="ready"], .kb-index[data-state="unavailable"]')
+  await index.waitFor()
+  const mode = await index.getAttribute('data-state')
   await field('向知识库提问').fill('git revert')
   await button('检索原文').click()
-  await page.getByTitle('打开笔记 · ' + title).first().waitFor()
+  const matches = page.getByTitle('打开笔记 · ' + title)
+  await matches.filter({ hasText: '原文字幕' }).first().click()
+  await page.locator('.source-text li.passage-hit').filter({ hasText: 'git revert' }).waitFor()
+  await button('返回知识库').click()
+  await matches.filter({ hasText: '笔记正文' }).first().click()
+  await page.locator('.annotation-body mark.passage-hit').filter({ hasText: 'git revert' }).first().waitFor()
+  await button('相关笔记').click()
+  await button('确认关联').click()
+  await button('解除关联').waitFor()
+  await button(peer).click()
+  await page.locator('.annotation-body mark.passage-hit').first().waitFor()
+  await button('相关笔记').click()
+  await button('解除关联').click()
+  await button('忽略推荐').click()
+  await visible('已忽略这条推荐。仍可通过「手动关联」找到它。')
+  await button('手动关联').click()
+  await field('按标题查找笔记').fill(title)
+  await button('关联此篇').click()
+  await button('解除关联').waitFor()
+  await button('返回上篇笔记').click()
+  await button('解除关联').waitFor()
+  await button('返回知识库').click()
+  assert.equal((await page.request.delete(origin + '/api/notes/' + other.id, {
+    headers, params: { expected_updated_at: other.updated_at },
+  })).status(), 204)
+  console.log('Index ' + mode + ', body and caption anchors, linking, reverse unlink, ignore and manual linking passed')
   await page.goto(origin + '/?page=notes')
   await button(title).waitFor()
   page.once('dialog', dialog => dialog.message().includes('永久删除《' + title + '》') ? dialog.accept() : dialog.dismiss())

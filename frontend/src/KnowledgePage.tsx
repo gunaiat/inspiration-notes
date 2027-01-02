@@ -3,9 +3,10 @@ import { aiApi, type AiStatus } from './aiApi'
 import { notesApi, type Note } from './notesApi'
 import { organizationApi, type Folder } from './organizationApi'
 import {
-  knowledgeApi, sessionScope, answerNote, type Answer, type Conversation, type NoteRef, type Search, type Scope,
+  knowledgeApi, sessionScope, answerNote, type Answer, type Conversation, type NoteRef, type Passage, type Search, type Scope,
 } from './knowledgeApi'
 import { History, KIcon, ScopePicker, scopeName } from './KnowledgeDialogs'
+import { KnowledgeIndex } from './KnowledgeIndex'
 import { Evidence, KnowledgeAnswer, Welcome } from './KnowledgeResults'
 import './knowledge.css'
 
@@ -14,7 +15,7 @@ interface Props {
   initialScope?: Scope
   hidden: boolean
   onBlockChange: (dirty: boolean, busy: boolean) => void
-  onOpen: (note: Note) => void
+  onOpen: (note: Note, passage?: Passage) => void
   onLibrary: () => void
 }
 type Action = 'ask' | 'search' | 'history' | 'remove' | 'save' | 'read'
@@ -72,7 +73,7 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
 
   // Reading a match can also edit the note or its transcript. Re-run the local
   // query on return, without replacing a newer search or reopening closed results.
-  const refreshMatches = useEffectEvent(async (signal: AbortSignal) => {
+  async function refreshMatches(signal: AbortSignal) {
     if (!search || request.current) return
     try {
       const result = await knowledgeApi.search(account, scope, search.query, signal)
@@ -83,7 +84,8 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
         setError(message(err))
       }
     }
-  })
+  }
+  const refreshOnLoad = useEffectEvent(refreshMatches)
 
   useEffect(() => {
     if (hidden) return
@@ -102,14 +104,14 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
         setFolders(groups)
         setSessions(history)
         setStatus(model)
-        setReady(true)
         setLoadError('')
         if (session && !history.some(item => item.id === session)) {
           reset({})
           setError('原对话或关联的笔记已被删除。')
-          return
+        } else {
+          await refreshOnLoad(signal)
         }
-        await refreshMatches(signal)
+        if (!signal.aborted) setReady(true)
       } catch (err) {
         if (!signal.aborted) { setReady(false); setLoadError(message(err)) }
       }
@@ -165,10 +167,15 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
     })
   }
 
-  function read(id: string) {
+  function read(id: string, passage?: Passage) {
     void run('read', async signal => {
       const note = await notesApi.get(account, id, signal)
-      if (!signal.aborted) onOpen(note)
+      if (!signal.aborted) {
+        // Hide previous evidence until the return from the reader has been
+        // checked for edits, subtitle corrections and permanent deletions.
+        setReady(false)
+        onOpen(note, passage)
+      }
     })
   }
 
@@ -214,16 +221,20 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
     </div>
     <div className="kb-panel">
       <div className="kb-range">
-        <span>问答范围</span>
-        <button disabled={busy || !ready} aria-haspopup="dialog" aria-label="选择问答范围" onClick={() => setModal('scope')}>
-          <KIcon name={scope.folderId ? 'folder' : 'notebook'} />
-          <strong>{ready ? scopeName(scope, folders) : '加载中'}</strong>
-          <KIcon name="more" size={14} />
-        </button>
-        {ready && <small>{stale ? '范围已变化，请重选' : scope.folderId ? '含子文件夹'
-          : scope.noteIds ? '指定笔记' : '共 ' + catalog.length + ' 篇'}</small>}
+        <div className="kb-scope">
+          <span>检索与问答范围</span>
+          <button disabled={busy || !ready} aria-haspopup="dialog" aria-label="选择问答范围" onClick={() => setModal('scope')}>
+            <KIcon name={scope.folderId ? 'folder' : 'notebook'} />
+            <strong>{ready ? scopeName(scope, folders) : '加载中'}</strong>
+            <KIcon name="more" size={14} />
+          </button>
+          {ready && <small>{stale ? '范围已变化，请重选' : scope.folderId ? '含子文件夹'
+            : scope.noteIds ? '指定笔记' : '共 ' + catalog.length + ' 篇'}</small>}
+        </div>
+        {ready && !empty && !hidden && <KnowledgeIndex account={account} reload={reload}
+          onReady={signal => { if (search?.mode === 'keyword') void refreshMatches(signal) }} />}
       </div>
-      <div className="kb-scroll" ref={panel} onScroll={event => {
+      <div className="kb-scroll" ref={panel} aria-busy={!ready} onScroll={event => {
         const el = event.currentTarget
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 55
       }}>
@@ -234,7 +245,13 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
               {session ? '返回对话' : '关闭结果'}<KIcon name="close" />
             </button>
           </header>
-          <p>在 {search.total_notes} 篇笔记中检索，{search.results.length ? '显示 ' + search.results.length + ' 个相关片段。' : '未找到匹配片段，请更换关键词。'}</p>
+          <p role="status">
+            {search.mode && <strong>{search.mode === 'hybrid' ? '关键词 + 语义检索' : '关键词检索'} · </strong>}
+            在 {search.total_notes} 篇笔记中检索，{search.results.length
+              ? '显示 ' + search.results.length + ' 个相关片段。点击标题定位原文。'
+              : '未找到匹配片段，请换个说法或调整范围。'}
+            {search.message && <span className="kb-fallback">{search.message}</span>}
+          </p>
           <Evidence passages={search.results} onRead={read} busy={busy} />
         </section> : <>
           {!turns.length && !asking && <Welcome empty={empty} busy={busy || !ready} onPrepare={prepare} onLibrary={onLibrary} />}
@@ -251,7 +268,7 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
         {error && modal !== 'history' && <p role="alert" className="kb-error">{error}</p>}
         <form onSubmit={event => { event.preventDefault(); ask() }}>
           <textarea aria-label="向知识库提问" ref={input} rows={2} maxLength={2000} readOnly={busy}
-            placeholder="输入关键词检索，或向你的笔记提问…" value={asking ? '' : draft}
+            placeholder="输入关键词或问题，例如「怎样撤回已经推送的提交？」" value={asking ? '' : draft}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -272,7 +289,7 @@ export default function KnowledgePage({ account, initialScope, hidden, onBlockCh
             </button>}
           </div>
         </form>
-        <p>本地检索免费。每次 AI 提问计 1 次额度，会将问题、相关片段和最近 6 轮对话节选发给当前模型。</p>
+        <p>索引与检索在本机离线完成，不收费。每次 AI 提问计 1 次额度，会将问题、相关片段和最近 6 轮对话节选发给当前模型。</p>
       </div>
     </div>
     {modal === 'scope' && <ScopePicker scope={scope} catalog={catalog} folders={folders} active={!!session}

@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm'
 import NoteTitle from './NoteTitle'
 import { BookmarkIcon, locateAnnotations, paintAnnotations, type ReaderMarks } from './AnnotationTools'
 import { playbackLinks } from './videoLink'
+import type { Passage } from './knowledgeApi'
+import { markPassage } from './knowledgePassages'
 import { readProgress, savePosition } from './videoTimeline'
 import './reader.css'
 
@@ -11,10 +13,11 @@ import './reader.css'
 interface BodyProps {
   content: string
   source?: string
+  passage?: Passage
 }
 
-export const NoteBody = memo(function NoteBody({ content, source }: BodyProps) {
-  return <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
+export const NoteBody = memo(function NoteBody({ content, source, passage }: BodyProps) {
+  return <Markdown skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={passage && markPassage(content, passage, source)} components={{
     img: ({ alt }) => <span>{alt}</span>,
     a: ({ href, children }) => {
       return href && /^https?:\/\//.test(href)
@@ -73,7 +76,7 @@ interface ReaderProps extends BodyProps {
   mapTarget?: { index: number }
 }
 
-export default function NoteReader({ title, content, noteId, model, source, marks, onOutline, mapTarget }: ReaderProps) {
+export default function NoteReader({ title, content, noteId, model, source, marks, onOutline, mapTarget, passage }: ReaderProps) {
   const article = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -89,6 +92,7 @@ export default function NoteReader({ title, content, noteId, model, source, mark
   const [showMarks, setShowMarks] = useState(false)
   const [active, setActive] = useState('')
   const [ranges, setRanges] = useState(new Map<string, Range>())
+  const [missingHit, setMissingHit] = useState(false)
   const canMark = !!marks
   const viewingMarks = canMark && (showMarks || !outline.length)
   const hasPanel = canMark || !!outline.length
@@ -96,8 +100,8 @@ export default function NoteReader({ title, content, noteId, model, source, mark
   useLayoutEffect(() => {
     const scroll = article.current!.closest<HTMLElement>('.note-scroll')
     if (!scroll || !noteId) return
-    scroll.scrollTop = readProgress(noteId)
-    let last = scroll.scrollTop
+    let last = readProgress(noteId)
+    scroll.scrollTop = last
     let timer = 0
     const save = () => {
       window.clearTimeout(timer)
@@ -155,7 +159,7 @@ export default function NoteReader({ title, content, noteId, model, source, mark
       observer.disconnect()
       scroll.removeEventListener('scroll', trackSection)
     }
-  }, [title, content, source, canMark, onOutline])
+  }, [title, content, source, canMark, onOutline, passage])
 
   function locate(id: string) {
     const range = ranges.get(id)
@@ -192,7 +196,24 @@ export default function NoteReader({ title, content, noteId, model, source, mark
       marks.clearFocus()
     }
     return paintAnnotations(marks.items, positions)
-  }, [marks?.items, marks?.updatedAt, source, content])
+  }, [marks?.items, marks?.updatedAt, source, content, passage])
+
+  useLayoutEffect(() => {
+    const hit = body.current?.querySelector<HTMLElement>('mark.passage-hit')
+    setMissingHit(!!passage && !hit)
+    if (!passage) return
+    // Let the outline and the mobile layout settle before centering the first match.
+    const frame = requestAnimationFrame(() => {
+      const scroll = article.current?.closest<HTMLElement>('.note-scroll')
+      if (!scroll || scroll.hidden) return
+      if (!hit) { scroll.scrollTop = 0; return }
+      scroll.scrollTop += hit.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+        - Math.max(72, scroll.clientHeight / 4)
+      const wide = hit.closest('pre, .reader-table')
+      if (wide) wide.scrollLeft += hit.getBoundingClientRect().left - wide.getBoundingClientRect().left - 24
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [content, passage, source])
 
   // Wait for the outline and compact layout to settle before measuring the range.
   useLayoutEffect(() => {
@@ -297,7 +318,8 @@ export default function NoteReader({ title, content, noteId, model, source, mark
     {toc}
     <article className="note-reader" ref={article}>
       <NoteTitle model={model}>{title}</NoteTitle>
-      <div ref={body} className="annotation-body"><NoteBody content={content} source={source} /></div>
+      {missingHit && <p role="status" className="note-message">未能定位这个片段，正文可能已修改。</p>}
+      <div ref={body} className="annotation-body"><NoteBody content={content} source={source} passage={passage} /></div>
       {!content.trim() && <p className="notes-empty">这篇笔记还没有正文。</p>}
     </article>
   </div>

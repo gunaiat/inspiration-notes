@@ -275,7 +275,7 @@ export default function NotesPage({ onBlockChange, accountEmail, opened, setOpen
     const titles = selectable.filter(row => selected.some(item => item.id === row.note?.id)).map(row => row.title)
     if (!selected.length || !window.confirm('永久删除所选的 ' + selected.length + ' 篇笔记？\n' +
       titles.slice(0, 6).map(title => '《' + title + '》').join('、') + (titles.length > 6 ? ' 等' : '') +
-      '\n历史版本、原文、任务、相关知识库对话、摘录、练习题和记忆卡片及其学习记录也会删除。此操作无法撤销。')) return
+      '\n历史版本、原文、任务、相关知识库对话、摘录、练习题和记忆卡片及其学习记录也会删除。双向关联会解除，未选中的笔记保留。此操作无法撤销。')) return
     await mutate(async () => {
       await organizationApi.remove(accountEmail, selected)
       const removed = new Set(selected.map(item => item.id))

@@ -1,0 +1,56 @@
+.related-notes {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  line-height: 1.65; font-size: 14px; overflow-wrap: anywhere;
+}
+.related-notes > div {
+  margin-inline: auto; max-width: 980px; padding: clamp(20px, 4cqi, 44px) clamp(16px, 4cqi, 48px) 10vh;
+}
+.related-notes header, .related-entry header > div, .related-notes .note-primary, .related-picker > div > div {
+  display: flex; align-items: center; gap: 8px;
+}
+.related-notes header { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.related-notes header > div:first-child, .related-entry h4 { flex: 1 1 190px; min-width: 0; }
+.related-notes h2 { font-size: clamp(19px, 3cqi, 24px); line-height: 1.45; margin: 0; }
+.related-notes h3 { margin: 28px 0 6px; font-size: 16px; }
+.related-notes h3 span { color: #577563; font-size: 13px; font-variant-numeric: tabular-nums; }
+.related-notes h4 { font-size: 16px; margin: 0; }
+.related-notes p:not(.note-message) { font-size: 13px; color: #5a7064; margin: 6px 0 0; }
+.related-notes .text-button { color: #506b5c; font-size: 13px; padding: 7px; }
+.related-notes .text-button:hover { text-decoration: underline; text-underline-offset: 4px; }
+.related-notes .note-secondary { font-size: 13px; padding: 6px 12px; white-space: nowrap; }
+.related-notes .related-notice { border-left: 3px solid #729e7f; background: #f0f6ef; padding: 8px 14px; }
+.related-picker { margin-top: 16px; border: 1px solid #dce7dd; padding: 12px; border-radius: 12px; }
+.related-picker input {
+  font: inherit; color: inherit; width: 100%; padding: 9px 12px; outline-color: #70977f; background: #f8faf7;
+  border: 1px solid #dce7dd; border-radius: 8px;
+}
+.related-picker > div { max-height: min(280px, 40dvh); overflow: auto; margin-top: 6px; }
+.related-picker > div > div { justify-content: space-between; padding: 6px; }
+.related-entry { padding: 16px 0; border-top: 1px solid #e4ede5; }
+.related-title {
+  text-align: left; background: transparent; border: 0; font: inherit; color: #2d5540;
+  padding: 0; cursor: pointer; overflow-wrap: anywhere;
+}
+.related-title:hover { text-decoration: underline; text-underline-offset: 4px; }
+.related-why { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.related-why span { padding: 2px 8px; color: #356344; font-size: 12px; border-radius: 5px; background: #ebf5ed; }
+.related-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.related-excerpt {
+  display: flex; flex-direction: column; align-items: stretch; text-align: left; font-size: 14px;
+  border: 1px solid #e4ebe5; border-radius: 10px; padding: 12px 15px; color: #324b3e;
+  background: #f8faf7; cursor: pointer; overflow-wrap: anywhere;
+}
+.related-excerpt + .related-excerpt { background: #f6f8fb; border-color: #e3e9f0; }
+.related-pair button:hover { border-color: #96b59d; }
+.related-excerpt small {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; color: #54715f;
+  font-size: 12px; font-weight: 550; margin-bottom: 5px;
+}
+.related-excerpt + .related-excerpt small { color: #496682; }
+.related-excerpt > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-line; }
+@container (max-width: 620px) {
+  .related-pair { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
+  .related-entry header > div { margin-left: auto; }
+  .related-notes h4 { flex-basis: 100%; }
+  .related-excerpt { padding: 10px 12px; }
+}

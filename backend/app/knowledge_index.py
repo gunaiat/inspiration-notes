@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from app import note_chat, note_sources, notes
+from app import knowledge_vectors, local_embeddings, note_chat, note_sources, notes
 
 _LIMIT = 24
 # Split mixed strings such as "Git分支" while preserving Latin identifiers and numbers.
@@ -22,6 +22,7 @@ class Passage(BaseModel):
     kind: Literal["note", "transcript"]
     seconds: int | None
     text: str
+    match: Literal["keyword", "semantic", "hybrid", "sample"] = "keyword"
 
 
 def _tokens(text: str, *, single: bool = False):
@@ -54,6 +55,7 @@ def ensure(db: sqlite3.Connection) -> None:
         if "no such module: fts5" in str(exc).lower():
             raise HTTPException(503, "本机 SQLite 未启用 FTS5，请使用支持全文检索的 Python。") from None
         raise
+    knowledge_vectors.ensure(db)
     # Rows for one document are contiguous within its write transaction. Removing a note,
     # editing it or correcting captions retires those rows in the very same transaction.
     db.execute(
@@ -107,14 +109,17 @@ def prepare(owner: str, note_ids: list[str]) -> None:
     with closing(notes._connect()) as db:
         with db:
             ensure(db)
-        pending = set(note_ids)
-        pending.difference_update(row[0] for row in db.execute(
-            "SELECT note_id FROM knowledge_docs d JOIN notes n ON d.note_id=n.id WHERE n.owner_id=?", (owner,),
-        ))
-        for note_id in pending:
+        prepared = {row[0] for row in db.execute(
+            """SELECT d.note_id FROM knowledge_vector_docs d JOIN notes n ON d.note_id=n.id
+               WHERE n.owner_id=? AND d.version=?""", (owner, local_embeddings.INDEX_VERSION),
+        )}
+        for note_id in note_ids:
+            if note_id in prepared:
+                continue
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 _index(db, owner, note_id)
+                knowledge_vectors.bind(db, owner, note_id)
 
 
 def _sample(db: sqlite3.Connection, owner: str, chosen: dict[int, sqlite3.Row], slots: int) -> None:
@@ -146,31 +151,87 @@ def _sample(db: sqlite3.Connection, owner: str, chosen: dict[int, sqlite3.Row], 
         chosen[row["rowid"]] = row
 
 
+def _keywords(db: sqlite3.Connection, owner: str, tokens: list[str]) -> list[sqlite3.Row]:
+    # bm25() uses statistics from its entire FTS table, even for a filtered
+    # SELECT. Reuse the permanent table only when it exactly covers this scope.
+    # Otherwise keep a contentless ranking table private to this connection.
+    outside = db.execute(
+        """SELECT 1 FROM knowledge_docs d JOIN notes n ON n.id=d.note_id
+           WHERE d.first_id IS NOT NULL AND (n.owner_id IS NOT ? OR d.note_id NOT IN knowledge_scope)
+           LIMIT 1""", (owner,),
+    ).fetchone()
+    index = "knowledge_fts"
+    if outside:
+        db.execute("CREATE VIRTUAL TABLE temp.knowledge_rank USING fts5(heading, words, content='')")
+        db.execute(
+            """INSERT INTO knowledge_rank(rowid, heading, words)
+               SELECT f.rowid, f.heading, f.words FROM knowledge_scope s CROSS JOIN notes n ON n.id=s.id
+               CROSS JOIN knowledge_docs d ON d.note_id=s.id
+               CROSS JOIN knowledge_fts f ON f.rowid BETWEEN d.first_id AND d.last_id
+               WHERE n.owner_id=? AND f.note_id=s.id""", (owner,),
+        )
+        index = "knowledge_rank"
+    # The tokenizer emits only word characters. Quote even reserved FTS operators.
+    match = " OR ".join('"' + token + '"' for token in tokens)
+    rows = db.execute(
+        f"""SELECT f.rowid, f.note_id, f.kind, f.seconds, f.excerpt, n.title
+            FROM {index} idx JOIN knowledge_fts f ON f.rowid=idx.rowid JOIN notes n ON n.id=f.note_id
+            WHERE idx.{index} MATCH ? AND n.owner_id=? AND f.note_id IN knowledge_scope
+            ORDER BY bm25(idx.{index}, 2.5, 1.0), f.rowid""", (match, owner),
+    )
+    unique = {}
+    for row in rows:
+        unique.setdefault((row["note_id"], row["kind"], row["excerpt"]), row)
+        if len(unique) >= 300:
+            break
+    return list(unique.values())
+
+
+def _fuse(db: sqlite3.Connection, owner: str, hits: list[sqlite3.Row], scores: dict[int, float]):
+    """Weighted reciprocal ranks, with a stricter floor for vector-only matches."""
+    rows = {row["rowid"]: row for row in hits}
+    # Never inject a weak nearest neighbour into an otherwise empty search or prompt.
+    semantic = [key for key, score in scores.items() if score >= (0.45 if key in rows else 0.54)]
+    missing = [key for key in semantic if key not in rows]
+    ranks = {key: 1 / (5 + i) for i, key in enumerate(rows, 1)}
+    labels = dict.fromkeys(rows, "keyword")
+    if missing:
+        params = ",".join("?" for _ in missing)
+        for row in db.execute(
+            f"""SELECT f.rowid, f.note_id, f.kind, f.seconds, f.excerpt, n.title
+                FROM knowledge_fts f JOIN notes n ON n.id=f.note_id
+                WHERE f.rowid IN ({params}) AND n.owner_id=? AND f.note_id IN knowledge_scope""",
+            (*missing, owner),
+        ):
+            rows[row["rowid"]] = row
+    for i, key in enumerate(semantic, 1):
+        labels[key] = "hybrid" if key in ranks else "semantic"
+        ranks[key] = ranks.get(key, 0) + 0.9 / (5 + i)
+    unique = {}
+    for key in sorted(rows, key=ranks.__getitem__, reverse=True):
+        row = rows[key]
+        unique.setdefault((row["note_id"], row["kind"], row["excerpt"]), row)
+    return list(unique.values()), labels
+
+
 def find(
     db: sqlite3.Connection, owner: str, note_ids: list[str], question: str, *, sample: bool, fallback: bool = False,
-) -> list[Passage]:
+) -> tuple[list[Passage], str]:
     # This table is private to the current connection. Restrict by both authenticated
     # owner and selected ids before limiting matches, regardless of the FTS query.
     db.execute("CREATE TEMP TABLE knowledge_scope (id TEXT PRIMARY KEY)")
     db.executemany("INSERT INTO knowledge_scope VALUES (?)", ((id_,) for id_ in note_ids))
     tokens = list(dict.fromkeys(_tokens(question)))[:80]
-    hits = []
-    if tokens:
-        # The tokenizer emits only word characters. Quote even reserved FTS operators.
-        match = " OR ".join('"' + token + '"' for token in tokens)
-        hits = db.execute(
-            """SELECT f.rowid, f.note_id, f.kind, f.seconds, f.excerpt, n.title
-               FROM knowledge_fts f JOIN notes n ON n.id=f.note_id
-               WHERE knowledge_fts MATCH ? AND n.owner_id=? AND f.note_id IN knowledge_scope
-               ORDER BY bm25(knowledge_fts, 2.5, 1.0), f.rowid LIMIT 300""",
-            (match, owner),
-        ).fetchall()
-
-    # Favor evidence from different notes before additional excerpts from one long transcript.
+    hits = _keywords(db, owner, tokens) if tokens else []
+    scores, message = knowledge_vectors.nearest(db, owner, question)
+    hits, labels = _fuse(db, owner, hits, scores if tokens else {})
+    # Surface three distinct notes first, then allow a strong second piece of evidence
+    # to outrank a weak match elsewhere. Overviews and FTS-only searches keep M0 coverage.
     distinct = {}
     for row in hits:
         distinct.setdefault(row["note_id"], row)
-    chosen = {row["rowid"]: row for row in list(distinct.values())[:_LIMIT]}
+    diversity = 3 if scores and not sample else _LIMIT
+    chosen = {row["rowid"]: row for row in list(distinct.values())[:diversity]}
     if (sample or (fallback and not hits)) and len(chosen) < _LIMIT:
         # Keep at least half of the budget available for ranked hits if there are enough.
         ranked_budget = min(len(hits), max(len(chosen), _LIMIT // 2))
@@ -179,8 +240,14 @@ def find(
         if len(chosen) >= _LIMIT:
             break
         chosen[row["rowid"]] = row
-    return [
-        Passage(id=i, note_id=row["note_id"], title=row["title"], kind=row["kind"],
-                seconds=row["seconds"], text=row["excerpt"])
-        for i, row in enumerate(chosen.values(), 1)
-    ]
+    passages = []
+    seen = set()
+    for key, row in chosen.items():
+        identity = (row["note_id"], row["kind"], row["excerpt"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        passages.append(Passage(id=len(passages) + 1, note_id=row["note_id"], title=row["title"],
+                                kind=row["kind"], seconds=row["seconds"], text=row["excerpt"],
+                                match=labels.get(key, "sample")))
+    return passages, message
