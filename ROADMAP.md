@@ -1,6 +1,6 @@
 # 灵感笔记 · 正式上线路线图
 
-> 规划稿 0.2 · 当前仅限本机使用。M0 已随 [PR #37](https://github.com/gunaiat/inspiration-notes/pull/37) 合入 main，M1 已完成本地开发，待项目负责人验收。
+> 规划稿 0.2 · 当前仅限本机使用。M0 已随 [PR #37](https://github.com/gunaiat/inspiration-notes/pull/37) 合入 main，M1 已随 [PR #38](https://github.com/gunaiat/inspiration-notes/pull/38) 合入 develop、[PR #39](https://github.com/gunaiat/inspiration-notes/pull/39) 合入 main。
 
 **已确认的上线方式**　公网多用户。先让受邀用户走完真实使用流程，达标后分批开放注册。用户能从一条视频链接得到结构清晰、可核对的笔记，能带走或删除自己的资料。管理员能控制支出，在故障后恢复服务。
 
@@ -31,7 +31,7 @@
 
 ## 已交付范围与产品边界
 
-> main 的 a63fe35 与 develop 的 95da35f 文件内容一致。下表记录代码进入主分支的历史。当前服务仍限制本机访问。
+> main 的 8f22309 与 develop 的 6aaef31 文件内容一致。下表记录代码进入主分支的历史。当前服务仍限制本机访问。
 
 ### 从仓库历史核对的功能
 
@@ -51,6 +51,7 @@
 | #31 | #32 | 批注、练习、错题、FSRS 记忆卡片 |
 | #33 | #34 | AI 查漏补缺、带来源提示的思维导图、多格式导出 |
 | [#35](https://github.com/gunaiat/inspiration-notes/pull/35)、[#36](https://github.com/gunaiat/inspiration-notes/pull/36) | [#37](https://github.com/gunaiat/inspiration-notes/pull/37) | M0 视频、升级、检索与浏览器验收基线，正式上线路线图 |
+| [#38](https://github.com/gunaiat/inspiration-notes/pull/38) | [#39](https://github.com/gunaiat/inspiration-notes/pull/39) | M1 本地向量检索、语义搜索、相关笔记推荐与双向知识关联 |
 
 ### 后续开发要保留的行为
 
