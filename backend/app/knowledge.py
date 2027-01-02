@@ -3,13 +3,14 @@
 from contextlib import closing
 import json
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app import ai_usage, bailian, knowledge_index, note_chat, note_sources, notes, organization, timestamps, user_models
+from app import ai_usage, bailian, knowledge_index, knowledge_vectors, note_chat, note_sources, notes
+from app import organization, timestamps, user_models
 from app.auth import require_user
 from app.local_access import PrivateInputRoute, require_local_request
 
@@ -108,6 +109,23 @@ def catalog(owner: Owner) -> list[dict]:
         )]
 
 
+def _index_status(owner: str, *, retry: bool) -> dict:
+    with closing(notes._connect()) as db:
+        ids = [row[0] for row in db.execute("SELECT id FROM notes WHERE owner_id=?", (owner,))]
+    knowledge_index.prepare(owner, ids)
+    return knowledge_vectors.progress(owner, retry=retry)
+
+
+@router.get("/index")
+def index_status(owner: Owner) -> dict:
+    return _index_status(owner, retry=False)
+
+
+@router.post("/index/retry")
+def retry_index(owner: Owner) -> dict:
+    return _index_status(owner, retry=True)
+
+
 @router.get("/sessions")
 def sessions(owner: Owner) -> list[Session]:
     with closing(notes._connect()) as db, db:
@@ -124,6 +142,8 @@ class Turn(BaseModel):
     model: str
     created_at: str
     citations: list[knowledge_index.Passage]
+    mode: Literal["keyword", "hybrid"] = "keyword"
+    message: str = ""
 
 
 def _history(db: sqlite3.Connection, sid: str, limit: int) -> list[Turn]:
@@ -197,13 +217,14 @@ def search(query: Query, owner: Owner) -> dict:
     with closing(notes._connect()) as db, db:
         db.execute("BEGIN")
         _check_scope(scope, _scope(db, owner, query))
-        passages = knowledge_index.find(db, owner, list(scope), query.question, sample=False)
-        return {"total_notes": len(scope), "results": passages}
+        passages, message = knowledge_index.find(db, owner, list(scope), query.question, sample=False)
+        return {"total_notes": len(scope), "results": passages,
+                "mode": "keyword" if message else "hybrid", "message": message}
 
 
 def _answer_context(
     owner: str, payload: Question, scope: dict[str, str],
-) -> tuple[dict, list[knowledge_index.Passage], dict[str, str]]:
+) -> tuple[dict, list[knowledge_index.Passage], dict[str, str], str]:
     with closing(notes._connect()) as db, db:
         db.execute("BEGIN")
         previous = []
@@ -232,7 +253,7 @@ def _answer_context(
             "总结", "概括", "概览", "对比", "比较", "核心", "整理", "归纳", "自测", "共识",
             "出题", "测验", "回顾", "复习", "梳理", "提炼", "重点", "要点", "共同点", "异同", "不同点",
         ))
-        passages = knowledge_index.find(db, owner, list(scope), query, sample=overview, fallback=general)
+        passages, message = knowledge_index.find(db, owner, list(scope), query, sample=overview, fallback=general)
         if not passages:
             raise HTTPException(422, "没有检索到相关内容。请更换关键词或调整查阅范围，本次未扣额度。")
     for note_id in payload.note_ids:
@@ -245,9 +266,9 @@ def _answer_context(
     } for turn in previous]
     context = {
         "library": True, "title": "知识库", "question": payload.question, "selection": "",
-        "history": previous_turns, "passages": [p.model_dump(exclude={"note_id"}) for p in passages],
+        "history": previous_turns, "passages": [p.model_dump(exclude={"note_id", "match"}) for p in passages],
     }
-    return context, passages, dependencies
+    return context, passages, dependencies, message
 
 
 def _save(
@@ -290,7 +311,7 @@ def ask(payload: Question, owner: Owner, x_expected_model_version: int = Header(
     key = (owner, "knowledge:" + (payload.session_id or ""))
     note_chat._reserve(key)
     try:
-        context, passages, dependencies = _answer_context(owner, payload, _prepare(owner, payload))
+        context, passages, dependencies, message = _answer_context(owner, payload, _prepare(owner, payload))
         config = user_models.configuration(owner, expected_version=x_expected_model_version)
         if not config.api_key:
             raise HTTPException(503, "请先在模型设置中配置生成模型。")
@@ -306,6 +327,7 @@ def ask(payload: Question, owner: Owner, x_expected_model_version: int = Header(
             turn = Turn(
                 id=str(uuid4()), question=payload.question, model=config.model, created_at=timestamps.now(),
                 answer=answer, citations=[passages[i - 1] for i in references],
+                mode="keyword" if message else "hybrid", message=message,
             )
             return _save(owner, payload, dependencies, turn)
 

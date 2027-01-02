@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { notesApi, type Note, type NoteInput, type VideoSource } from './notesApi'
 import { confirmNoteDeletion, deleteSavedNote } from './library'
 import { appendAnswer, type ChatInput, type Turn } from './chatApi'
+import type { Passage } from './knowledgeApi'
 import QuoteActions from './QuoteActions'
 import { useAnnotations } from './AnnotationTools'
 import type { SavedReview } from './AiReviewDialog'
@@ -19,6 +20,7 @@ type TextRange = { start: number; end: number }
 
 interface Props {
   initialAnnotationId?: string
+  initialPassage?: Passage
   onStudy?: (tab: 'practice' | 'cards', noteId: string) => void
   backLabel?: string
   showVersions?: boolean
@@ -31,8 +33,33 @@ interface Props {
   onGenerate: (url: string, templateId?: string, sourceNoteId?: string) => void
 }
 
-export default function NoteWorkspace({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate,
-  showVersions, backLabel = '我的笔记', initialAnnotationId, onStudy }: Props) {
+interface Visit { note: Note; trail: string[]; passage?: Passage; returning?: boolean }
+interface ReaderProps extends Props {
+  previous?: string
+  returning?: boolean
+  onVisit: (from: string, note: Note, passage?: Passage, returning?: boolean) => void
+}
+
+export default function NoteWorkspace(props: Props) {
+  // Keep only ids in the trail. Reopen from the server so edits, unlinks and
+  // deletion in another tab are respected on every hop, including Back.
+  const [visit, setVisit] = useState<Visit>()
+  const trail = visit?.trail ?? []
+  const previous = trail.at(-1)
+  return <Reader key={visit?.note.id ?? 'initial'} {...props}
+    initial={visit?.note ?? props.initial} previous={previous} returning={visit?.returning}
+    initialPassage={visit ? visit.passage : props.initialPassage}
+    initialAnnotationId={visit ? undefined : props.initialAnnotationId}
+    showVersions={!visit && props.showVersions}
+    onSaved={note => { if (!previous) props.onSaved(note) }}
+    onVisit={(from, note, passage, returning) => {
+      const index = trail.indexOf(note.id)
+      setVisit({ note, passage, returning, trail: index < 0 ? [...trail, from] : trail.slice(0, index) })
+    }} />
+}
+
+function Reader({ accountEmail, initial, onBlockChange, onClose, onSaved, onDeleted, onGenerate,
+  showVersions, backLabel = '我的笔记', initialAnnotationId, onStudy, initialPassage, previous, returning, onVisit }: ReaderProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [saved, setSaved] = useState<Note | null>('id' in initial ? initial : null)
@@ -40,6 +67,8 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   const [draft, setDraft] = useState<NoteInput>({ title: initial.title, content: initial.content })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [returnError, setReturnError] = useState('')
+  const [start, setStart] = useState<Passage | 'related' | undefined>(returning ? 'related' : initialPassage)
   const [source, setSource] = useState<VideoSource | null>()
   const [sourceError, setSourceError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -64,6 +93,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
 
   function locate(range: TextRange) {
     setChat(undefined)
+    setStart(undefined)
     setReading(false)
     setFocusRange(range)
   }
@@ -79,6 +109,7 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
   }
 
   function acceptSaved(note: Note) {
+    setStart(undefined)
     setReport(undefined)
     setSaved(note)
     setDraft({ title: note.title, content: note.content })
@@ -146,8 +177,16 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty, blocked])
 
-  function close() {
-    if (!blocked && (!dirty || window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) onClose()
+  async function close(exit = false) {
+    if (blocked || (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃吗？'))) return
+    if (exit || !previous || !noteId) return onClose()
+    setBusy(true)
+    try {
+      onVisit(noteId, await notesApi.get(accountEmail, previous), undefined, true)
+    } catch (err) {
+      setReturnError(err instanceof Error ? err.message : '暂时无法返回上篇笔记。')
+      setBusy(false)
+    }
   }
 
   useEffect(() => {
@@ -190,11 +229,12 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
     } finally { setBusy(false) }
   }
 
-  return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'}>
+  const destination = previous ? '上篇笔记' : backLabel
+  return <section className="note-workspace" aria-label={reading ? '笔记预览' : '笔记编辑器'} data-linked={!!previous}>
     <header className="note-toolbar">
-      <button ref={back} type="button" className="text-button note-back" onClick={close} disabled={blocked} aria-label={'返回' + backLabel}>
+      <button ref={back} type="button" className="text-button note-back" onClick={() => void close()} disabled={blocked} aria-label={'返回' + destination}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M21 12H3m7-7-7 7 7 7" /></svg>
-        <span>{backLabel}</span>
+        <span>{destination}</span>
       </button>
       <span role="status">{busy ? '处理中…' : dirty ? '未保存' : saved ? '已保存' : '新笔记'}</span>
       <div className="note-tools">
@@ -226,14 +266,17 @@ export default function NoteWorkspace({ accountEmail, initial, onBlockChange, on
             <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
           </svg>导出</button>
         {!reading && <button className="note-secondary" disabled={busy} onClick={() => setReading(true)}>预览</button>}
-        {reading ? <button className="note-primary" disabled={blocked} onClick={() => { setChat(undefined); setSelected(0); setReading(false) }}>编辑笔记</button>
+        {reading ? <button className="note-primary" disabled={blocked} onClick={() => { setChat(undefined); setSelected(0); setStart(undefined); setReading(false) }}>编辑笔记</button>
           : <button className="note-primary" disabled={busy} onClick={save}>保存笔记</button>}
       </div>
     </header>
+    {returnError && <p role="alert" className="note-error note-message">{returnError}
+      <button disabled={blocked} onClick={() => void close(true)}>返回{backLabel}</button></p>}
     <div className="note-content-area">
     <div className="reading-surface">
     {reading && saved && source !== undefined && !sourceError ? <Suspense fallback={<p className="notes-empty" role="status">正在打开笔记…</p>}>
       <ReadingPane note={saved} draft={dirty ? draft : undefined} source={source} account={accountEmail} onSource={setSource}
+        start={start} onPending={setBusy} onFollow={(note, passage) => onVisit(saved.id, note, passage)}
         blocked={blocked} onLocate={locate} marks={annotations.marks} onMapBusy={setMapBusy} onReview={() => setReviewing(true)}
         onGenerate={video => {
           if (dirty && !window.confirm('当前笔记有未保存的修改，确定放弃并前往工作台吗？')) return

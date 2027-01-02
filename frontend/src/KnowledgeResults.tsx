@@ -1,27 +1,40 @@
+import { useMemo } from 'react'
 import { NoteBody } from './NoteReader'
 import { formatTime } from './videoTimeline'
 import type { Answer, Passage } from './knowledgeApi'
 import { KIcon } from './KnowledgeDialogs'
+import { passagePreview } from './knowledgePassages'
+
+type Read = (id: string, passage?: Passage) => void
+const labels = { keyword: '关键词匹配', semantic: '语义匹配', hybrid: '关键词 + 语义', sample: '范围取样' }
 
 export function Evidence({ passages, busy, onRead }: {
-  passages: Passage[]; busy: boolean; onRead: (id: string) => void
+  passages: Passage[]; busy: boolean; onRead: Read
 }) {
-  return <div className="kb-evidence">{passages.map(p => <div key={p.id}>
-    <button type="button" disabled={busy} onClick={() => onRead(p.note_id)} title={'打开笔记 · ' + p.title}>
+  const previews = useMemo(() => passages.map(passagePreview), [passages])
+  return <div className="kb-evidence">{passages.map((p, index) => <div key={p.id}>
+    <button type="button" disabled={busy} onClick={() => onRead(p.note_id, p)} title={'打开笔记 · ' + p.title}>
       <span>[{p.id}]</span><strong>{p.title}</strong><KIcon name="arrow" size={13} />
-      <small>{p.kind === 'note' ? '笔记正文' : '原文字幕'}{p.seconds != null && ' · ' + formatTime(p.seconds)}</small>
+      <small>
+        {p.match && <span data-match={p.match}>{labels[p.match]}</span>}
+        {p.kind === 'note' ? '笔记正文' : '原文字幕'}{p.seconds != null && ' · ' + formatTime(p.seconds)}
+      </small>
     </button>
-    <p>{p.text}</p>
+    <p>{previews[index]}</p>
   </div>)}</div>
 }
 
 export function KnowledgeAnswer({ turn, busy, savedId, onRead, onSave }: {
-  turn: Answer; busy: boolean; savedId?: string; onRead: (id: string) => void; onSave: (turn: Answer) => void
+  turn: Answer; busy: boolean; savedId?: string; onRead: Read; onSave: (turn: Answer) => void
 }) {
   const count = new Set(turn.citations.map(citation => citation.note_id)).size
   return <article className="kb-turn">
     <h2>{turn.question}</h2>
-    <div className="kb-byline"><span>✳</span> {turn.model}</div>
+    <div className="kb-byline">
+      <span>✳</span> {turn.model}
+      {turn.mode && <small>· {turn.mode === 'hybrid' ? '关键词 + 语义检索' : '关键词检索'}</small>}
+    </div>
+    {turn.message && <p className="kb-fallback">{turn.message}</p>}
     <div className="note-reader kb-markdown"><NoteBody content={turn.answer} /></div>
     <div className="kb-reference">
       {count ? <details>
@@ -57,7 +70,7 @@ export function Welcome({ empty, busy, onPrepare, onLibrary }: {
       </g>
     </svg>
     <h2>{empty ? '知识库里还没有笔记' : '从你的笔记中找答案'}</h2>
-    <p>{empty ? '保存第一篇笔记后，就能在这里搜索和提问。' : '先检索原文，或让 AI 整理多篇笔记，回答中的引用可以回到原笔记。'}</p>
+    <p>{empty ? '保存第一篇笔记后，就能在这里搜索和提问。' : '用自己的话查找正文和字幕，或让 AI 整理多篇笔记。点击引用即可回到原文。'}</p>
     {empty ? <button className="note-secondary" onClick={onLibrary}>前往我的笔记</button> :
       <div className="kb-starters">{starters.map(([icon, label, prompt]) =>
         <button key={icon} disabled={busy} title={prompt} onClick={() => onPrepare(prompt)}><KIcon name={icon} />{label}</button>)}
