@@ -10,6 +10,7 @@ from app.courses import router as courses_router
 from app.courses_summary import router as course_summary_router
 from app.flashcards import router as flashcards_router
 from app.knowledge import router as knowledge_router
+from app.knowledge_links import router as knowledge_links_router
 from app.linked_subtitles import router as linked_subtitles_router
 from app.local_media import router as local_media_router
 from app.note_analysis import router as analysis_router
@@ -51,6 +52,7 @@ app.include_router(auth_router)
 app.include_router(courses_router)
 app.include_router(course_summary_router)
 app.include_router(knowledge_router)
+app.include_router(knowledge_links_router)
 app.include_router(organization_router)
 app.include_router(notes_router)
 app.include_router(sources_router)
