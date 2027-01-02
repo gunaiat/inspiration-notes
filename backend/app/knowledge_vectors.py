@@ -13,6 +13,14 @@ from threading import Lock
 from app import database, local_embeddings as model
 
 _VECTOR = struct.Struct(f"<{model.DIMENSION}f")
+SEMANTIC_LIMIT = 10_000
+_MODEL_MESSAGES = {
+    "disabled": "本机语义检索已关闭",
+    "missing": "本机向量模型未安装或缺少文件",
+    "corrupt": "本机向量模型文件损坏或版本不匹配",
+    "runtime_missing": "本机缺少向量模型运行依赖",
+    "runtime_error": "本机向量模型加载失败",
+}
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="knowledge-index")
 _lock = Lock()
 _active: set[tuple[Path, str]] = set()
@@ -145,6 +153,10 @@ def schedule(owner: str) -> None:
             _active.add(key)
 
 
+def _fallback(status: str) -> str:
+    return _MODEL_MESSAGES.get(status, "本机向量模型不可用") + "，已使用关键词检索。"
+
+
 def progress(owner: str, *, retry: bool = False) -> dict:
     with closing(database.connect()) as db, db:
         if retry:
@@ -159,10 +171,11 @@ def progress(owner: str, *, retry: bool = False) -> dict:
                FROM notes n JOIN knowledge_parts p ON p.note_id=n.id
                JOIN knowledge_vectors v USING(note_id,digest) WHERE n.owner_id=?""", (_VECTOR.size, _VECTOR.size, owner),
         ).fetchone()
+    availability = model.model_status(retry=retry)
     if not total:
         state, message = "empty", "添加笔记后会自动建立本地索引。"
-    elif not model.encoder(retry=retry):
-        state, message = "unavailable", "本机向量模型不可用，已切换为关键词检索。"
+    elif availability != "ready":
+        state, message = "unavailable", _fallback(availability)
     elif ready + failed < total:
         schedule(owner)
         state, message = "indexing", "正在本机建立索引，未就绪的范围暂用关键词检索。"
@@ -170,7 +183,8 @@ def progress(owner: str, *, retry: bool = False) -> dict:
         state, message = "failed", "部分片段索引失败，受影响的范围暂用关键词检索。"
     else:
         state, message = "ready", ""
-    return dict(status=state, model=model.NAME, total=total, ready=ready, failed=failed, message=message)
+    return dict(status=state, model=model.NAME, model_status=availability, semantic_limit=SEMANTIC_LIMIT,
+                total=total, ready=ready, failed=failed, message=message)
 
 
 def ready_vectors(db: sqlite3.Connection, owner: str, note_ids: list[str]) -> dict[int, tuple[float, ...]]:
@@ -187,12 +201,21 @@ def ready_vectors(db: sqlite3.Connection, owner: str, note_ids: list[str]) -> di
 
 def nearest(db: sqlite3.Connection, owner: str, question: str) -> tuple[dict[int, float], str]:
     """Rank only the authenticated scope. An incomplete scope uses FTS consistently."""
+    # Each note's FTS rows are contiguous. Count the selection without reading
+    # vectors or silently dropping passages at the end of a large library.
+    total = db.execute(
+        """SELECT coalesce(sum(d.last_id - d.first_id + 1), 0)
+           FROM knowledge_scope s CROSS JOIN notes n ON n.id=s.id
+           CROSS JOIN knowledge_docs d ON d.note_id=s.id WHERE n.owner_id=?""", (owner,),
+    ).fetchone()[0]
+    if total > SEMANTIC_LIMIT:
+        return {}, f"所选范围超过 {SEMANTIC_LIMIT:,} 个片段，已使用关键词检索。可选择较小的文件夹或自选笔记后再试。"
     encoder = model.encoder()
     if encoder is None:
-        return {}, "本机向量模型不可用，已使用关键词检索。"
+        return {}, _fallback(model.model_status())
     pending = db.execute(
-        """SELECT max(v.failed) FROM knowledge_scope s JOIN notes n ON n.id=s.id
-           JOIN knowledge_parts p ON p.note_id=s.id JOIN knowledge_vectors v USING(note_id,digest)
+        """SELECT max(v.failed) FROM knowledge_scope s CROSS JOIN notes n ON n.id=s.id
+           CROSS JOIN knowledge_parts p ON p.note_id=s.id CROSS JOIN knowledge_vectors v USING(note_id,digest)
            WHERE n.owner_id=? AND v.embedding IS NULL""", (owner,),
     ).fetchone()[0]
     if pending is not None:
@@ -204,16 +227,20 @@ def nearest(db: sqlite3.Connection, owner: str, question: str) -> tuple[dict[int
         query = _VECTOR.unpack(encoder.encode(question, query=True))
     except Exception:
         return {}, "本机语义检索暂不可用，已使用关键词检索。"
-    rows = db.execute(
-        """SELECT p.fts_id, v.embedding FROM knowledge_scope s JOIN notes n ON n.id=s.id
-           JOIN knowledge_parts p ON p.note_id=s.id JOIN knowledge_vectors v USING(note_id,digest)
-           WHERE n.owner_id=? AND p.fts_id=(
-               SELECT min(fts_id) FROM knowledge_parts WHERE note_id=p.note_id AND digest=p.digest
-           ) ORDER BY p.fts_id""", (owner,),
-    )
-    # Stream the scan rather than retaining the entire library as Python floats.
     try:
-        scores = ((key, sum(map(mul, query, _VECTOR.unpack(value)))) for key, value in rows)
-        return dict(nlargest(300, scores, key=lambda item: item[1])), ""
+        return _scan(db, owner, query), ""
     except struct.error:
         return {}, "向量数据不完整，已使用关键词检索。请重试失败项。"
+
+
+def _scan(db: sqlite3.Connection, owner: str, query: tuple[float, ...]) -> dict[int, float]:
+    """Stream a ready selection, retaining only the top 300 (earlier FTS id wins ties)."""
+    rows = db.execute(
+        """SELECT p.fts_id, v.embedding FROM knowledge_scope s CROSS JOIN notes n ON n.id=s.id
+           CROSS JOIN knowledge_parts p ON p.note_id=s.id CROSS JOIN knowledge_vectors v USING(note_id,digest)
+           WHERE n.owner_id=? AND p.fts_id=(
+               SELECT min(fts_id) FROM knowledge_parts WHERE note_id=p.note_id AND digest=p.digest
+           )""", (owner,),
+    )
+    scores = ((key, sum(map(mul, query, _VECTOR.unpack(value)))) for key, value in rows)
+    return dict(nlargest(300, scores, key=lambda item: (item[1], -item[0])))

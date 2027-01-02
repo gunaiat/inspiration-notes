@@ -3,14 +3,41 @@ import type { NoteInput } from './notesApi.js'
 
 export interface Scope { folderId?: string; noteIds?: string[] }
 export interface NoteRef { id: string; title: string }
+const modelIssues = {
+  missing: '向量模型未安装',
+  corrupt: '向量模型文件损坏',
+  runtime_missing: '缺少向量模型运行依赖',
+  runtime_error: '向量模型运行出错',
+  disabled: '语义检索已关闭',
+}
 export interface IndexStatus {
   status: 'ready' | 'indexing' | 'unavailable' | 'failed' | 'empty'
   total: number
   ready: number
   failed: number
   model: string
+  model_status?: 'ready' | keyof typeof modelIssues
+  semantic_limit?: number
   message: string
 }
+
+export function indexDescription(index: IndexStatus): string {
+  const { status, total, ready, failed, model_status, semantic_limit, message } = index
+  switch (status) {
+    case 'ready':
+      return semantic_limit !== undefined && total > semantic_limit
+        ? `全库已索引 ${total} 个片段 · 检索范围超过 ${semantic_limit} 个片段时仅用关键词检索`
+        : `语义索引已就绪 · ${total} 个片段`
+    case 'indexing': return `正在建立语义索引 · ${ready} / ${total} 个片段`
+    case 'failed': return `${failed} / ${total} 个片段索引失败，相关范围暂用关键词检索。`
+    case 'unavailable': {
+      const reason = model_status && model_status !== 'ready' ? modelIssues[model_status] : '语义索引暂不可用'
+      return message.trim() || `${reason}，已切换到关键词检索。`
+    }
+    case 'empty': return ''
+  }
+}
+
 interface Retrieval {
   mode?: 'hybrid' | 'keyword' | null
   message?: string | null
@@ -59,6 +86,9 @@ function isIndexStatus(x: unknown): x is IndexStatus {
     && ['ready', 'indexing', 'unavailable', 'failed', 'empty'].includes(x.status)
     && count(x.total) && count(x.ready) && count(x.failed) && x.ready + x.failed <= x.total
     && (x.status !== 'ready' || x.ready === x.total) && (x.status !== 'empty' || x.total === 0)
+    && (x.model_status === undefined || x.model_status === 'ready'
+      || (typeof x.model_status === 'string' && Object.hasOwn(modelIssues, x.model_status)))
+    && (x.semantic_limit === undefined || (count(x.semantic_limit) && x.semantic_limit > 0))
     && typeof x.model === 'string' && typeof x.message === 'string'
 }
 function isRetrieval(x: Record<string, unknown>): boolean {

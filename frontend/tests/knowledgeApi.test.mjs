@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { answerNote, knowledgeApi, sessionScope } from '../build/tests/knowledgeApi.js'
+import { answerNote, indexDescription, knowledgeApi, sessionScope } from '../build/tests/knowledgeApi.js'
 
 const account = 'reader@example.com'
 const signal = new AbortController().signal
@@ -47,10 +47,39 @@ test('index status and retry only send the account, without note data or an AI c
   }
 })
 
+test('model diagnostics distinguish unavailable states, preserve server guidance and support older servers', async t => {
+  const index = { status: 'unavailable', model: 'bge', total: 2, ready: 0, failed: 0, message: '' }
+  const reasons = { missing: /未安装/, corrupt: /文件损坏/, runtime_missing: /运行依赖/, runtime_error: /运行出错/, disabled: /已关闭/ }
+  const retry = { ...index, model_status: 'missing', message: '向量模型未安装，仍可用关键词查找原文。' }
+  const empty = { ...index, status: 'empty', total: 0, model_status: 'corrupt' }
+  mock(t, ...Object.keys(reasons).map(model_status => Response.json({ ...index, model_status })),
+    Response.json(retry), Response.json(index), Response.json(empty))
+  for (const pattern of Object.values(reasons)) {
+    const text = indexDescription(await knowledgeApi.index(account, signal))
+    assert.match(text, pattern)
+    assert.match(text, /关键词/)
+  }
+  assert.equal(indexDescription(await knowledgeApi.index(account, signal, true)), retry.message)
+  assert.match(indexDescription(await knowledgeApi.index(account, signal)), /暂不可用/)
+  assert.deepEqual(await knowledgeApi.index(account, signal), empty)
+})
+
+test('a ready index can exceed the limit for one search while a narrower scope still supports hybrid retrieval', async t => {
+  const index = { status: 'ready', model: 'bge', model_status: 'ready', total: 6, ready: 6, failed: 0, message: '', semantic_limit: 5 }
+  const fallback = { total_notes: 2, results: [], mode: 'keyword', message: '已使用关键词检索，请缩小范围。' }
+  const scoped = { total_notes: 1, results: [passage], mode: 'hybrid', message: '' }
+  mock(t, Response.json(index), Response.json(fallback), Response.json(scoped))
+  assert.match(indexDescription(await knowledgeApi.index(account, signal)), /已索引 6 个片段.*超过 5 个片段.*关键词/)
+  assert.match(indexDescription({ ...index, semantic_limit: 6 }), /索引已就绪/)
+  assert.deepEqual(await knowledgeApi.search(account, {}, '关键词', signal), fallback)
+  assert.deepEqual(await knowledgeApi.search(account, { noteIds: ['n1'] }, '关键词', signal), scoped)
+})
+
 test('impossible counts, unknown states and late index results are rejected', async t => {
   const index = { status: 'ready', model: 'bge', total: 5, ready: 5, failed: 0, message: '' }
   const controller = new AbortController()
-  const invalid = [{ ready: 4 }, { failed: -1 }, { failed: 2 }, { ready: 2.5 }, { status: 'other' }, { message: [] }]
+  const invalid = [{ ready: 4 }, { failed: -1 }, { failed: 2 }, { ready: 2.5 }, { status: 'other' }, { message: [] },
+    { model_status: 'other' }, { model_status: 'constructor' }, { semantic_limit: 0 }, { semantic_limit: 1.5 }]
   const requests = mock(t, ...invalid.map(changes => Response.json({ ...index, ...changes })), Response.json(index))
   for (let i = 0; i < invalid.length; i++) await assert.rejects(knowledgeApi.index(account, signal), /不完整/)
   const pending = knowledgeApi.index(account, controller.signal)

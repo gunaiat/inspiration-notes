@@ -5,6 +5,7 @@ from hashlib import file_digest
 import os
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 NAME = "bge-small-zh-v1.5"
 DIMENSION = 512
@@ -13,7 +14,24 @@ INDEX_VERSION = REVISION + ":windows-v1"
 WEIGHTS = "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
 TOKENIZER = "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26"
 MODEL_DIR = Path(__file__).resolve().parents[2] / "build" / "m0-models" / NAME
+ModelStatus = Literal["ready", "missing", "corrupt", "runtime_missing", "runtime_error", "disabled"]
 _lock = Lock()
+
+
+def model_dir() -> Path:
+    return Path(os.environ.get("INSPIRATION_KNOWLEDGE_MODEL_DIR") or MODEL_DIR)
+
+
+class InvalidModelFile(ValueError):
+    pass
+
+
+def verify_file(path: Path, expected: str) -> None:
+    if path.is_dir():
+        raise InvalidModelFile(f"Expected a model file at {path}")
+    with path.open("rb") as source:
+        if file_digest(source, "sha256").hexdigest() != expected:
+            raise InvalidModelFile(f"SHA-256 mismatch for {path}")
 
 
 def _windows(length: int):
@@ -28,16 +46,16 @@ def _windows(length: int):
 
 
 class Encoder:
-    def __init__(self):
+    def __init__(self, folder: Path | None = None):
+        folder = folder or model_dir()
+        weights = folder / "model_quantized.onnx"
+        tokenizer = folder / "tokenizer.json"
+        verify_file(weights, WEIGHTS)
+        verify_file(tokenizer, TOKENIZER)
+
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        weights = MODEL_DIR / "model_quantized.onnx"
-        tokenizer = MODEL_DIR / "tokenizer.json"
-        for path, expected in ((weights, WEIGHTS), (tokenizer, TOKENIZER)):
-            with path.open("rb") as source:
-                if file_digest(source, "sha256").hexdigest() != expected:
-                    raise ValueError("Unexpected local model revision")
         self.tokenizer = Tokenizer.from_file(str(tokenizer)).compile()
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
@@ -63,18 +81,49 @@ class Encoder:
 
 
 @lru_cache(maxsize=1)
-def _load() -> Encoder | None:
+def _load(folder: Path) -> tuple[Encoder | None, ModelStatus]:
     try:
-        return Encoder()
+        return Encoder(folder), "ready"
+    except FileNotFoundError:
+        return None, "missing"
+    except InvalidModelFile:
+        return None, "corrupt"
+    except ModuleNotFoundError:
+        return None, "runtime_missing"
     except Exception:
-        # Missing optional dependencies, invalid model files or unavailable native runtime.
-        return None
+        # Keep native loader errors and local paths out of the public API.
+        return None, "runtime_error"
+
+
+def _state(*, retry: bool) -> tuple[Encoder | None, ModelStatus]:
+    if os.environ.get("INSPIRATION_KNOWLEDGE_MODEL", NAME) != NAME:
+        return None, "disabled"
+    with _lock:
+        if retry:
+            _load.cache_clear()
+        return _load(model_dir())
 
 
 def encoder(*, retry: bool = False) -> Encoder | None:
-    if os.environ.get("INSPIRATION_KNOWLEDGE_MODEL", NAME) != NAME:
-        return None
-    with _lock:
-        if retry and _load() is None:
-            _load.cache_clear()
-        return _load()
+    return _state(retry=retry)[0]
+
+
+def model_status(*, retry: bool = False) -> ModelStatus:
+    return _state(retry=retry)[1]
+
+
+def check_runtime() -> ModelStatus:
+    """Deployment probe. Include a real inference without reading any note data."""
+    instance, status = _state(retry=True)
+    if instance is not None:
+        try:
+            instance.encode("本地语义检索自检", query=True)
+        except Exception:
+            return "runtime_error"
+    return status
+
+
+if __name__ == "__main__":
+    status = check_runtime()
+    print(status)
+    raise SystemExit(0 if status == "ready" else 1)

@@ -1,7 +1,6 @@
-"""Optional CPU experiment on synthetic passages only. Never accesses application settings or notes."""
+"""Install or verify pinned local models, or benchmark them on synthetic passages only."""
 
 import argparse
-from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
 from statistics import median
@@ -10,13 +9,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from urllib.request import urlopen
 
-import numpy as np
-import onnxruntime as ort
-from tokenizers import Tokenizer
-
 from app import local_embeddings as bge
-
-from .retrieval import NOTES, QUERIES, print_report, rank
 
 # Xenova ONNX exports on ModelScope. Check both files before parsing them.
 MODELS = {
@@ -29,29 +22,30 @@ MODELS = {
 }
 
 
-def verify(path, expected):
-    with path.open("rb") as source:
-        if file_digest(source, "sha256").hexdigest() != expected:
-            raise SystemExit(f"Unexpected model file. Check {path} before retrying.")
-
-
-def model_files(name, download):
-    folder = Path(__file__).resolve().parents[2] / "build" / "m0-models" / name
+def model_files(name, download, *, repair=False):
+    folder = bge.model_dir() if name == bge.NAME else bge.MODEL_DIR.parent / name
     revision, weights, tokenizer = MODELS[name]
     for relative, expected in [("onnx/model_quantized.onnx", weights), ("tokenizer.json", tokenizer)]:
         path = folder / Path(relative).name
-        if path.exists():
-            verify(path, expected)
+        try:
+            bge.verify_file(path, expected)
             continue
-        if not download:
-            raise SystemExit(f"Missing {path}. Use --download to fetch the public model once.")
+        except FileNotFoundError:
+            if not (download or repair):
+                raise SystemExit(f"Missing {path}. Use --download-only to install the public model.")
+        except bge.InvalidModelFile as exc:
+            if not repair or path.is_dir():
+                raise SystemExit(f"{exc}. Check the file before using --repair.")
         folder.mkdir(parents=True, exist_ok=True)
         url = f"https://modelscope.cn/models/Xenova/{name}/resolve/{revision}/{relative}"
         with TemporaryDirectory(dir=folder) as tmp:
             part = Path(tmp) / path.name
             with urlopen(url, timeout=120) as response, part.open("xb") as output:
                 copyfileobj(response, output)
-            verify(part, expected)
+            try:
+                bge.verify_file(part, expected)
+            except bge.InvalidModelFile as exc:
+                raise SystemExit(f"{exc}. Download discarded.") from exc
             part.replace(path)
     return folder
 
@@ -65,6 +59,12 @@ def peak_mib():
 
 
 def benchmark(name, folder):
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
+    from .retrieval import NOTES, QUERIES, print_report, rank
+
     start = perf_counter()
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json")).compile()
     options = ort.SessionOptions()
@@ -111,14 +111,21 @@ def benchmark(name, folder):
           f"peak {peak_mib():.1f} MiB, vector data {matrix.nbytes / 1024:.0f} KiB")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
-    parser.add_argument("--download", action="store_true", help="Fetch missing model files from ModelScope")
-    parser.add_argument("--download-only", action="store_true", help="Install and verify the local model without benchmarking")
-    args = parser.parse_args()
-    folder = model_files(args.model, args.download or args.download_only)
-    if args.download_only:
-        print(f"Verified {args.model} in {folder}")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--download", action="store_true", help="Fetch missing files from ModelScope and benchmark")
+    mode.add_argument("--download-only", action="store_true", help="Install missing files and verify without benchmarking")
+    mode.add_argument("--verify-only", action="store_true", help="Check both local SHA-256 digests offline")
+    mode.add_argument("--repair", action="store_true", help="Download missing or damaged files and replace after verification")
+    args = parser.parse_args(argv)
+    folder = model_files(args.model, args.download or args.download_only, repair=args.repair)
+    if args.download_only or args.verify_only or args.repair:
+        print(f"Verified {args.model} @ {MODELS[args.model][0]} in {folder}")
     else:
         benchmark(args.model, folder)
+
+
+if __name__ == "__main__":
+    main()

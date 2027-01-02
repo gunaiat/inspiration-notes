@@ -41,6 +41,7 @@ class Encoder:
 def encoder(monkeypatch):
     fake = Encoder()
     monkeypatch.setattr(local_embeddings, "encoder", lambda **kwargs: fake)
+    monkeypatch.setattr(local_embeddings, "model_status", lambda **kwargs: "ready")
     return fake
 
 
@@ -152,10 +153,65 @@ def test_m0_fts_migration_and_missing_model_leave_keyword_search_available(clien
         knowledge_index.ensure(db)
         knowledge_index._index(db, owner, a["id"])
         assert not db.execute("SELECT * FROM knowledge_parts").fetchall()
-    assert settled(alice)["status"] == "unavailable"
+    status = settled(alice)
+    assert status["status"] == "unavailable" and status["model_status"] == "disabled"
     assert alice.post(INDEX + "/retry", headers=ALICE).json()["total"] == 1
     r = alice.post(SEARCH, headers=ALICE, json={"question": "旧数据"}).json()
     assert r["mode"] == "keyword" and r["message"] and r["results"][0]["text"] == "兼容旧数据"
+
+
+def test_model_status_separates_empty_index_missing_files_and_failed_verification(clients, tmp_path, monkeypatch):
+    alice = clients[0]
+    monkeypatch.setenv("INSPIRATION_KNOWLEDGE_MODEL", local_embeddings.NAME)
+    monkeypatch.setenv("INSPIRATION_KNOWLEDGE_MODEL_DIR", str(tmp_path))
+    empty = settled(alice)
+    assert empty["status"] == "empty" and empty["model_status"] == "missing"
+    add(alice, "测试", "部署检查")
+    missing = settled(alice)
+    assert missing["model_status"] == "missing" and "未安装" in missing["message"]
+    (tmp_path / "model_quantized.onnx").write_bytes(b"truncated")
+    (tmp_path / "tokenizer.json").write_bytes(b"invalid")
+    status = alice.post(INDEX + "/retry", headers=ALICE).json()
+    assert status["status"] == "unavailable" and status["model_status"] == "corrupt"
+    assert "损坏" in status["message"] and str(tmp_path) not in str(status)
+    result = alice.post(SEARCH, headers=ALICE, json={"question": "部署检查"}).json()
+    assert result["mode"] == "keyword" and result["message"] == status["message"] and result["results"]
+
+
+def test_semantic_limit_counts_selected_passages_and_keeps_all_keyword_evidence(clients, encoder, monkeypatch):
+    alice, bob, _ = clients
+    monkeypatch.setattr(knowledge_vectors, "SEMANTIC_LIMIT", 2)
+    a = add(alice, "版本", "历史")
+    attach(a, "[00:00:05] git revert")
+    add(bob, "范围外", "撤销")
+    assert settled(bob, BOB)["ready"] == 1
+    info = settled(alice)
+    assert info["semantic_limit"] == info["ready"] == 2 and info["model_status"] == "ready"
+    payload = {"question": "撤销"}
+    assert alice.post(SEARCH, headers=ALICE, json=payload).json()["mode"] == "hybrid"
+    last = add(alice, "第三段", "撤销操作")
+    assert settled(alice)["ready"] == 3
+    scoped = alice.post(SEARCH, headers=ALICE, json={**payload, "note_ids": [a["id"]]}).json()
+    assert scoped["mode"] == "hybrid" and scoped["results"][0]["match"] == "semantic"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("An oversized scope must skip query encoding and vector scanning")
+
+    async def answer(**kwargs):
+        yield {"type": "delta", "text": "操作 [1]"}
+        yield {"type": "done", "usage": None}
+
+    monkeypatch.setattr(encoder, "encode", unexpected)
+    monkeypatch.setattr(knowledge_vectors, "_scan", unexpected)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "offline-only")
+    monkeypatch.setattr(bailian, "stream_chat", answer)
+    result = alice.post(SEARCH, headers=ALICE, json=payload).json()
+    assert result["mode"] == "keyword" and "超过 2 个片段" in result["message"]
+    assert [row["note_id"] for row in result["results"]] == [last["id"]]
+    response = alice.post(ASK, headers=ALICE, json=payload)
+    turn = json.loads(response.text.splitlines()[-1])["turn"]
+    assert turn["mode"] == "keyword" and turn["message"] == result["message"]
+    assert turn["citations"][0]["note_id"] == last["id"]
 
 
 def test_invalid_embedding_can_be_repaired_without_recomputing_healthy_rows(clients, encoder):

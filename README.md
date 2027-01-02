@@ -196,14 +196,32 @@ V3 的完整结果按生成偏好分别缓存。不同账号使用相同的系�
 
 ### 可选的本地语义检索
 
-本地模型使用量化的 BGE 中文小模型和 ONNX Runtime CPU，无需 API Key。已有 M0 模型文件可直接复用。首次配置请在 `backend` 目录执行下列命令，再重启后端。下载命令只从 ModelScope 读取指定版本的公开文件并校验摘要，不读取私人笔记。
+语义检索使用量化的 BGE 中文小模型和 ONNX Runtime CPU，无需 API Key。后端只读取本地文件，不会自动下载或切换到云端向量服务。模型不可用时，仍可用关键词检索。
+
+**首次安装**。在 `backend` 目录执行下列 PowerShell 命令。将示例路径改为持久目录的绝对路径，并在启动后端的终端或服务配置中设置相同的 `INSPIRATION_KNOWLEDGE_MODEL_DIR`。该目录直接存放 `model_quantized.onnx` 和 `tokenizer.json`，后端只需读取权限。省略该变量时沿用仓库根目录下的 `build/m0-models/bge-small-zh-v1.5/`，可复用 M0 文件。模型文件不提交 Git。
 
 ```powershell
+$env:INSPIRATION_KNOWLEDGE_MODEL_DIR = "D:\InspirationData\models\bge-small-zh-v1.5"
 .\.venv\Scripts\python.exe -m pip install -e ".[semantic]"
 .\.venv\Scripts\python.exe -m benchmarks.vectors bge-small-zh-v1.5 --download-only
 ```
 
-模型文件保存在仓库根目录的 `build/m0-models/bge-small-zh-v1.5/`，不提交 Git。后端不会自动下载，也不会改用云端向量服务。需要只用关键词时，在启动后端的环境中设置 `INSPIRATION_KNOWLEDGE_MODEL=off`。检索对照、费用和复现步骤见 [M1 验收记录](docs/m1-knowledge.md)。
+`--download-only` 从 ModelScope 下载 `backend/app/local_embeddings.py` 固定版本的公开文件，按后端使用的 SHA-256 校验。可重复执行，仅补齐缺失文件。已有文件校验失败时命令会停止，保留原文件。
+
+**离线部署和检查**。在联网机器上用同一版代码下载，将上述两个文件复制到离线机器配置的目录。在目标机的 `backend` 目录依次执行以下命令，均无需网络。第一条只校验文件，成功时输出 `Verified` 和版本号，无需安装语义依赖。第二条使用后端的 `.[semantic]` 环境加载模型并对固定短句执行一次推理。启用语义检索的部署可在启动前运行第二条，只有输出 `ready` 时退出码才为 0。两条命令都不读取笔记。
+
+```powershell
+.\.venv\Scripts\python.exe -m benchmarks.vectors bge-small-zh-v1.5 --verify-only
+.\.venv\Scripts\python.exe -m app.local_embeddings
+```
+
+**诊断和修复**。登录后可通过 `GET /api/knowledge/index` 的 `model_status` 查看加载结果。`ready` 表示模型已加载，笔记索引进度另行显示。
+
+- `missing` 表示缺少文件，请核对目录并补齐两个文件。`corrupt` 表示校验失败，离线时重新复制已验证的文件，联网时可执行 `.\.venv\Scripts\python.exe -m benchmarks.vectors bge-small-zh-v1.5 --repair`。修复命令仅下载缺失或损坏的文件，每个文件通过校验后才替换。
+- `runtime_missing` 表示缺少运行依赖，请在后端使用的虚拟环境安装 `.[semantic]`。`runtime_error` 时检查文件读取权限和 ONNX Runtime 的 CPU 运行环境。
+- 设置 `INSPIRATION_KNOWLEDGE_MODEL=off` 会停用模型，状态为 `disabled`。移除该设置即可恢复默认模型。
+
+更改环境变量或安装依赖后重启后端。仅修复文件时，可在知识库点击「重新检查」。检索对照、费用和复现步骤见 [M1 验收记录](docs/m1-knowledge.md)。
 
 ## 长视频如何整理
 
